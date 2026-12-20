@@ -55,6 +55,8 @@ public enum BrainLaunch {
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
+        Provider(name: "Antigravity plan", vendor: "antigravity", keyAccount: nil,
+                 defaultModel: "claude-sonnet-5-5", keyHint: "Uses your own Antigravity CLI (agy acp --sandbox), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
@@ -63,17 +65,25 @@ public enum BrainLaunch {
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
 
     /// The accounts handed to the brain the app starts: the selected
-    /// provider's key, the Live model's key, and the OpenAI key, which the
-    /// brain uses for push-to-talk speech-to-text and the safety checker (it
-    /// falls back to an offline checker without one). Other saved keys stay
-    /// in the Keychain.
-    public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
-        let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
-        let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY", "gemini-duplex": "GEMINI_API_KEY",
-                       "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
-                       "openai": "OPENAI_API_KEY"][liveVendor]
+    /// provider's key, the Live model's key, the decider/grounder keys, and
+    /// the OpenAI key, which the brain uses for push-to-talk speech-to-text
+    /// and the safety checker (it falls back to an offline checker without
+    /// one). Other saved keys stay in the Keychain.
+    public static func brainKeyAccounts(
+        provider name: String,
+        liveProvider: String,
+        decider: String = "",
+        grounder: String = ""
+    ) -> [String] {
+        let candidates: [String?] = [
+            provider(named: name).keyAccount,
+            ModelPipeline.keyAccount(forSpec: liveProvider),
+            ModelPipeline.keyAccount(forSpec: decider),
+            ModelPipeline.keyAccount(forSpec: grounder),
+            "OPENAI_API_KEY",
+        ]
         var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
+        for a in candidates.compactMap({ $0 }) where !out.contains(a) {
             out.append(a)
         }
         return out
@@ -374,7 +384,7 @@ public enum BrainLaunch {
 
         /// Shown in Settings > Voice; English names, codes as Whisper takes them.
         public static let languages: [(code: String, name: String)] = [
-            ("", "Detect automatically"), ("en", "English"), ("es", "Spanish"), ("fr", "French"),
+            ("", "Detect automatically"), ("en", "English"), ("vi", "Vietnamese"), ("es", "Spanish"), ("fr", "French"),
             ("de", "German"), ("pt", "Portuguese (Brazil)"), ("ar", "Arabic"), ("hi", "Hindi"),
             ("zh", "Chinese"), ("ja", "Japanese"), ("ko", "Korean"), ("ru", "Russian"),
         ]

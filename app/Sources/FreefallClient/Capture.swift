@@ -34,7 +34,16 @@ public struct CapturedFrame: Sendable {
 }
 
 public struct CaptureOptions: Sendable {
+    /// JPEG/wire rate. This remains the model-facing cap, including in Live.
     public var maxFPS: Double = 4
+    /// Local ScreenCaptureKit sampling while Live is active. Sampling faster
+    /// than `maxFPS` lets change detection see the first post-action frame
+    /// without increasing the model's frame budget.
+    public var liveSampleFPS: Double = 10
+    /// Peak local sample rate during the short post-action burst.
+    public var liveBurstFPS: Double = 30
+    /// How long to keep the local Live sampler fast after a real action.
+    public var liveBurstDuration: Double = 0.75
     public var maxEdge: Int = 1280
     public var jpegQuality: Double = 0.7
     /// Send at least one frame this often even when nothing changed (s).
@@ -76,10 +85,19 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     var gate = FrameGate()
     var seq: UInt32 = 0
     var lastSent: Double = -1
+    var pendingChanged: [Int]?
     let ci = CIContext(options: [.cacheIntermediates: false])
     var display: DisplayGeometry
     public private(set) var framesSeen = 0
     public private(set) var framesSent = 0
+
+    // These are capture-queue state. Live state changes arrive on the main
+    // queue, then are serialized here with sample callbacks and region moves.
+    var liveSampling = false
+    var liveBurstUntil: Double = -.infinity
+    var appliedSamplingFPS: Double?
+    var samplingUpdateFailed: Double?
+    var samplingUpdateInFlight = false
 
     public init(options: CaptureOptions, clock: SessionClock, onFrame: @escaping (CapturedFrame) -> Void) {
         self.options = options
@@ -170,13 +188,16 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         case .refuse:
             throw Self.stoppedError  // handled above; never capture on refuse
         }
-        let s = SCStream(filter: filter, configuration: configuration(for: display), delegate: self)
+        let initialRate = queue.sync { samplingFPS }
+        let s = SCStream(filter: filter, configuration: configuration(for: display, sampleFPS: initialRate), delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         if stopped { throw Self.stoppedError }
         try await s.startCapture()
-        stream = s
-        lastRegionCheck = clock.now()
-        queue.async { [self] in
+        queue.sync {
+            stream = s
+            appliedSamplingFPS = initialRate
+            lastRegionCheck = clock.now()
+            updateSamplingRateIfNeeded()  // Live may have changed during startCapture().
             snapshotFilter = filter
             lastCallback = clock.now()
             if !stopped { startWatchdog() }
@@ -200,7 +221,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     var lastRegionCheck: Double = 0
 
     /// `full`: the display the stream captures (default: the current one).
-    func configuration(for area: DisplayGeometry, full: DisplayGeometry? = nil) -> SCStreamConfiguration {
+    func configuration(for area: DisplayGeometry, full: DisplayGeometry? = nil, sampleFPS: Double? = nil) -> SCStreamConfiguration {
         let full = full ?? fullDisplay
         let cfg = SCStreamConfiguration()
         let (w, h) = Mapping.frameSize(widthPt: area.widthPt, heightPt: area.heightPt, scale: area.scale, maxEdge: options.maxEdge)
@@ -209,11 +230,71 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         if area != full {
             cfg.sourceRect = CGRect(x: area.x - full.x, y: area.y - full.y, width: area.widthPt, height: area.heightPt)
         }
-        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.maxFPS.rounded())))
+        let rate = sampleFPS ?? max(0.1, options.maxFPS)
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, rate.rounded())))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.showsCursor = true
         cfg.queueDepth = 3
         return cfg
+    }
+
+    /// Current local capture rate. `maxFPS` is deliberately not changed: it
+    /// remains the bounded JPEG/wire rate below.
+    var samplingFPS: Double {
+        let idle = max(0.1, options.maxFPS)
+        guard liveSampling else { return idle }
+        let live = min(30, max(idle, options.liveSampleFPS))
+        return clock.now() < liveBurstUntil ? min(30, max(live, options.liveBurstFPS)) : live
+    }
+
+    /// The app calls this when the brain turns Live on/off. The update is
+    /// serialized on the capture queue and deferred during a display/region
+    /// reconfiguration, so ScreenCaptureKit never receives overlapping
+    /// configuration changes.
+    public func setLiveSampling(_ on: Bool) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.liveSampling = on
+            if !on { self.liveBurstUntil = -.infinity }
+            self.updateSamplingRateIfNeeded()
+        }
+    }
+
+    /// Keep local sampling responsive briefly after a successful real action.
+    /// Emission is still bounded by `maxFPS`.
+    public func beginLiveBurst() {
+        queue.async { [weak self] in
+            guard let self, self.liveSampling else { return }
+            let duration = max(0, self.options.liveBurstDuration)
+            self.liveBurstUntil = max(self.liveBurstUntil, self.clock.now() + duration)
+            self.updateSamplingRateIfNeeded()
+            self.queue.asyncAfter(deadline: .now() + duration) { [weak self] in
+                guard let self, self.liveSampling, self.clock.now() >= self.liveBurstUntil else { return }
+                self.liveBurstUntil = -.infinity
+                self.updateSamplingRateIfNeeded()
+            }
+        }
+    }
+
+    func updateSamplingRateIfNeeded() {
+        guard !stopped, !regionPending, movingTo == nil, let s = stream else { return }
+        let rate = samplingFPS
+        guard appliedSamplingFPS != rate, samplingUpdateFailed != rate, !samplingUpdateInFlight else { return }
+        samplingUpdateInFlight = true
+        appliedSamplingFPS = rate
+        s.updateConfiguration(configuration(for: display, sampleFPS: rate)) { [weak self] error in
+            guard let self else { return }
+            self.queue.async {
+                self.samplingUpdateInFlight = false
+                if error != nil {
+                    self.appliedSamplingFPS = nil
+                    self.samplingUpdateFailed = rate
+                } else {
+                    self.samplingUpdateFailed = nil
+                }
+                self.updateSamplingRateIfNeeded()
+            }
+        }
     }
 
     /// The crop for `pid`: the bounding box of exactly the windows the mask
@@ -278,6 +359,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     lazy var retarget: (UInt32, ProcessIdentity, @escaping (DisplayMove?) -> Void) -> Void = { [weak self] dest, id, done in
         guard let self, let s = self.stream else { return done(nil) }
         let crop = self.options.cropToTarget
+        let rate = self.appliedSamplingFPS ?? self.options.maxFPS
         Task {
             guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
                   let d = content.displays.first(where: { $0.displayID == dest }),
@@ -288,7 +370,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             let filter = ScreenCapturer.appFilter(d, app: app)
             do {
                 try await s.updateContentFilter(filter)
-                try await s.updateConfiguration(self.configuration(for: area, full: full))
+                try await s.updateConfiguration(self.configuration(for: area, full: full, sampleFPS: rate))
             } catch {
                 return done(nil)
             }
@@ -331,7 +413,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.filterGeneration &+= 1
                 self.regionSince = applied
                 self.gate.reset()
+                self.pendingChanged = nil
                 self.movingTo = nil
+                self.updateSamplingRateIfNeeded()
                 self.moveFailReported = nil
                 self.onLog?("capture region \(Self.describe(move.area)) on display \(move.full.id)")
             }
@@ -342,7 +426,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Follow the target app's windows (moved to another display, moved,
     /// resized, a dialog opened). Runs on the capture queue at most once a second.
     func refreshRegionIfDue() {
-        guard let id = bound, !regionPending, clock.now() - lastRegionCheck >= 1 else { return }
+        guard let id = bound, !regionPending, !samplingUpdateInFlight, clock.now() - lastRegionCheck >= 1 else { return }
         lastRegionCheck = clock.now()
         if followDisplay(id) { return }
         guard let pid = targetPID, let s = stream else { return }
@@ -364,16 +448,20 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         // only frames captured after the switch (and of the new size) are
         // used, so no frame is masked or mapped with the other geometry.
         regionPending = true
-        s.updateConfiguration(configuration(for: next)) { [weak self] error in
+        let rate = appliedSamplingFPS ?? options.maxFPS
+        s.updateConfiguration(configuration(for: next, sampleFPS: rate)) { [weak self] error in
             guard let self else { return }
             let applied = mach_absolute_time()
             self.queue.async {
                 if error == nil {
+                    self.appliedSamplingFPS = rate
                     self.display = next
                     self.regionSince = applied
                     self.gate.reset()
+                    self.pendingChanged = nil
                 }
                 self.regionPending = false
+                self.updateSamplingRateIfNeeded()
             }
         }
     }
@@ -559,7 +647,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         guard asked - lastCallback >= options.heartbeat, asked - lastSent >= options.heartbeat else { return }
         snapshotPending = true
         let generation = filterGeneration
-        snapshot(configuration(for: display)) { [weak self] pb in
+        snapshot(configuration(for: display, sampleFPS: samplingFPS)) { [weak self] pb in
             guard let self else { return }
             self.queue.async {
                 self.snapshotPending = false
@@ -601,41 +689,56 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
         guard let grid else { return }
         let changed = gate.feed(grid, width: w, height: h)
-        if changed != nil || clock.now() - lastSent >= options.heartbeat {
-            // An empty rect marks a heartbeat: same picture, nothing to re-check.
-            emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured)
+        if let changed { pendingChanged = Self.unionChanged(pendingChanged, changed) }
+        heartbeatIfDue(pb, area: area, captured: captured)
+    }
+
+    /// Flush pending changes on complete or idle samples. An empty rect
+    /// marks a heartbeat. Outside Live the stream already limits the rate.
+    func heartbeatIfDue(_ pb: CVPixelBuffer, area: DisplayGeometry, captured: Double? = nil) {
+        let now = clock.now()
+        guard !liveSampling || now - lastSent >= 1 / max(0.1, options.maxFPS),
+              pendingChanged != nil || now - lastSent >= options.heartbeat else { return }
+        if emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: pendingChanged ?? [], area: area, captured: captured) {
+            pendingChanged = nil
         }
     }
 
-    func heartbeatIfDue(_ pb: CVPixelBuffer, area: DisplayGeometry, captured: Double? = nil) {
-        guard clock.now() - lastSent >= options.heartbeat else { return }
-        emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: [], area: area, captured: captured)
-    }
-
-    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, captured: Double? = nil) {
-        guard !stopped else { return }
+    @discardableResult
+    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, captured: Double? = nil) -> Bool {
+        guard !stopped else { return false }
         let jpeg: Data?
         var windows: Int?
         if options.guardsFrames {
             // Private mode: only while the bound process instance is
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
-            guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid)) else { return }
+            guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid)) else { return false }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             guard let out = Self.maskedJPEG(image, windows: appWindows(id.pid),
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
-            else { return }
+            else { return false }
             windows = out.windows
             jpeg = out.jpeg
             // The process may have exited while encoding: drop the frame.
-            guard boundAlive(id) else { return }
+            guard boundAlive(id) else { return false }
         } else {
-            guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
+            guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return false }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
         }
-        guard let jpeg, !stopped else { return }
+        guard let jpeg, !stopped else { return false }
         send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
+        return true
+    }
+
+    static func unionChanged(_ old: [Int]?, _ next: [Int]) -> [Int] {
+        guard next.count >= 4 else { return old ?? next }
+        guard let old, old.count >= 4 else { return Array(next.prefix(4)) }
+        let x = min(old[0], next[0]), y = min(old[1], next[1])
+        let maxX = max(old[0] + old[2], next[0] + next[2])
+        let maxY = max(old[1] + old[3], next[1] + next[3])
+        return [x, y, maxX - x, maxY - y]
     }
 
     /// True while the bound process still runs under its pid. Once it exits

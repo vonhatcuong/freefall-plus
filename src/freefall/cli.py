@@ -95,6 +95,11 @@ def _config_from_args(args) -> Config:
         "display": getattr(args, "display", None),
         "stt": getattr(args, "stt", None),
         "stt_language": getattr(args, "stt_language", None),
+        "codex_effort": getattr(args, "codex_effort", None),
+        "thinking_level": getattr(args, "thinking_level", None),
+        "live_provider": getattr(args, "live_provider", None),
+        "live_thinking_level": getattr(args, "live_thinking", None),
+        "grounder": getattr(args, "grounder", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
     }
@@ -129,6 +134,8 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        "antigravity",
+        "agy",
         "parakeet",
         "canary",
         "whisper",
@@ -1556,6 +1563,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="the app's model choice: used unless the config file or the environment sets provider",
     )
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    serve.add_argument("--codex-effort", choices=["low", "medium", "high"], help="reasoning effort for chatgpt: turns")
+    serve.add_argument(
+        "--thinking-level",
+        choices=["auto", "off", "minimal", "low", "medium", "high"],
+        help="planner thinking/reasoning level (Gemini, Gemini CU, OpenAI-compatible)",
+    )
+    serve.add_argument("--live-provider", metavar="SPEC", help="live voice+screen backend spec")
+    serve.add_argument(
+        "--live-thinking",
+        choices=["auto", "minimal", "low", "medium", "high"],
+        help="live voice model thinking level",
+    )
+    serve.add_argument("--grounder", metavar="SPEC", help="click grounder spec ('' = accessibility tree only)")
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.add_argument(
@@ -1711,6 +1731,13 @@ def serve_notes(cfg: Config) -> list[str]:
         # voice never goes to a company the app did not name.
         notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
         cfg.stt = "deepseek:asr"
+    if (
+        not _vendor_has_key(cfg, cfg.stt)
+        and (_key_vendor(cfg.provider) == "gemini" or split_spec(cfg.provider)[0] in ("chatgpt", "codex", "antigravity", "agy"))
+        and cfg.api_key("gemini") is not None
+    ):
+        notes.append(f"speech-to-text {cfg.stt} has no key, using gemini:gemini-3.5-flash-lite")
+        cfg.stt = "gemini:gemini-3.5-flash-lite"
     if not _vendor_has_key(cfg, cfg.stt):
         # As the checker above: a speech-to-text without its key is never
         # reported in session.created as a company the app must name (public
@@ -1846,6 +1873,11 @@ def cmd_serve(args):
         return 2
     print(
         f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
+        flush=True,
+    )
+    print(
+        f"note: pipeline live={cfg.live_provider} live_thinking={cfg.live_thinking_level or 'minimal'} "
+        f"grounder={cfg.grounder or 'ax-only'} planner_thinking={cfg.thinking_level or cfg.codex_effort or 'auto'}",
         flush=True,
     )
     try:

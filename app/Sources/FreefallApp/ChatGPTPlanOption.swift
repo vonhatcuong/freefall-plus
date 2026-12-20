@@ -21,7 +21,7 @@ extension AppState {
             defaults.set(provider, forKey: "providerBeforeChatGPT")
             defaults.set(model, forKey: "modelBeforeChatGPT")
             provider = ChatGPTPlan.providerName
-            model = BrainLaunch.provider(named: provider).defaultModel
+            model = ChatGPTPlan.defaultPlanModel
         } else {
             // Never back to the Demo model: the user already chose a real one.
             let before = defaults.string(forKey: "providerBeforeChatGPT")
@@ -294,6 +294,26 @@ struct ChatGPTPlanRow: View {
             .accessibilityHint(ChatGPTPlan.explainer)
             Text(ChatGPTPlan.explainer).font(T.callout).foregroundStyle(P.ink2)
                 .fixedSize(horizontal: false, vertical: true)
+            if state.useChatGPTPlan {
+                Picker("Plan model", selection: Binding(get: {
+                    ChatGPTPlan.planModels.contains(where: { $0.id == state.model }) ? state.model : "auto"
+                }, set: { chosen in
+                    state.model = chosen
+                    state.brainSettingsChanged()
+                })) {
+                    ForEach(ChatGPTPlan.planModels, id: \.id) { item in
+                        Text(item.label).tag(item.id)
+                    }
+                }
+                Picker("Reasoning speed", selection: Binding(get: { state.codexEffort }, set: { effort in
+                    state.codexEffort = effort
+                    state.brainSettingsChanged()
+                })) {
+                    ForEach(ChatGPTPlan.efforts, id: \.id) { item in
+                        Text(item.label).tag(item.id)
+                    }
+                }
+            }
             HStack(spacing: 6) {
                 Image(systemName: state.chatgptSignIn.usable ? "checkmark.circle.fill" : "info.circle")
                     .foregroundStyle(state.chatgptSignIn.usable ? P.landed : P.ink3).font(.system(size: 11))

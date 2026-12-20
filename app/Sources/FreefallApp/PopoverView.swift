@@ -345,7 +345,7 @@ struct PopoverView: View {
             }
             ForEach(state.recent) { t in
                 HStack(spacing: 8) {
-                    StepGlyph(status: t.landed ? .done : .failed)
+                    StepGlyph(status: t.historyStatus)
                     Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)

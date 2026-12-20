@@ -34,6 +34,43 @@ def default_thinking(model: str) -> dict | None:
     return {"thinkingLevel": "minimal"}
 
 
+_GEMINI_2_THINKING_BUDGETS = {
+    "off": 0,
+    "minimal": 0,
+    "low": 1024,
+    "medium": 4096,
+    "high": 8192,
+}
+
+
+def resolve_thinking(model: str, level: str | None) -> dict | None:
+    """Resolve an explicit thinking level override for `model`.
+
+    `""` or `"auto"` falls back to `default_thinking(model)`. Models that do
+    not take thinking configs (live/image/tts/embedding/decision) return None.
+    Gemini 4 and 3.8 clamp `"off"`/`"minimal"` to `"low"` because the API
+    rejects `minimal` on those models.
+    """
+    lvl = (level or "").strip().lower()
+    if not lvl or lvl == "auto":
+        return default_thinking(model)
+    if any(tag in model for tag in ("live", "image", "tts", "embedding", "decision")):
+        return None
+    m = re.search(r"gemini-(\d+)(?:\.(\d+))?", model)
+    major = int(m.group(1)) if m else 2
+    minor = int(m.group(2)) if m and m.group(2) is not None else 0
+    if major < 3:
+        budget = _GEMINI_2_THINKING_BUDGETS.get(lvl)
+        return {"thinkingBudget": budget} if budget is not None else default_thinking(model)
+    if lvl == "off":
+        lvl = "low" if (major >= 4 or (major == 3 and minor >= 8)) else "minimal"
+    elif lvl == "minimal" and (major >= 4 or (major == 3 and minor >= 8)):
+        lvl = "low"
+    if lvl in ("minimal", "low", "medium", "high"):
+        return {"thinkingLevel": lvl}
+    return default_thinking(model)
+
+
 # Gemini counts thinking tokens against maxOutputTokens: gemini-4-hydrogen at
 # thinkingLevel low spent 53 to 183 of them on one planner turn, and with a
 # budget below that it returned no text (finishReason MAX_TOKENS). A model
@@ -160,4 +197,6 @@ class GeminiProvider:
 
 
 def create(model: str, config) -> GeminiProvider:
-    return GeminiProvider(model, config.api_key("gemini"), config.base_url("gemini"))
+    level = getattr(config, "thinking_level", "")
+    thinking = resolve_thinking(model, level) if level else "auto"
+    return GeminiProvider(model, config.api_key("gemini"), config.base_url("gemini"), thinking=thinking)

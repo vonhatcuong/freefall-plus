@@ -134,12 +134,22 @@ def is_ollama(vendor: str, base_url: str) -> bool:
 def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompatibleProvider:
     key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
     base_url = config.base_url(vendor)
-    think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
+    ollama = is_ollama(vendor, base_url)
+    level = getattr(config, "thinking_level", "").strip().lower()
+    reasoning_effort = config.reasoning_effort
+    think_off = ollama and not config.ollama_think(model)
+    if not reasoning_effort and level:
+        if level == "off":
+            think_off = True
+            reasoning_effort = "" if ollama else "none"
+        elif level in ("minimal", "low", "medium", "high"):
+            think_off = False
+            reasoning_effort = level
     return OpenAICompatibleProvider(
         model,
         config.api_key(key_vendor),
         base_url,
         vendor=vendor,
         think_off=think_off,
-        reasoning_effort=config.reasoning_effort,
+        reasoning_effort=reasoning_effort,
     )

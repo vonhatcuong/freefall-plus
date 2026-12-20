@@ -51,7 +51,11 @@ def test_calibration_uses_target_crop_only_for_scripts(monkeypatch, tmp_path):
         calls.append((subcommand, *args))
         if subcommand == "locate":
             ident = args[args.index("--id") + 1]
-            positions = {"search-field": (b"1000 565", b"42 54"), "result-2": (b"940 623", b"28 151")}
+            positions = {
+                "search-field": (b"1000 565", b"42 54"),
+                "search-button": (b"1180 565", b"222 54"),
+                "result-2": (b"940 623", b"28 151"),
+            }
             return StubProcess(positions[ident]["--in-app-frame" in args])
         if subcommand == "read":
             assert args == ("--app", "FixtureApp", "--id", "result-label")
@@ -71,6 +75,7 @@ def test_calibration_uses_target_crop_only_for_scripts(monkeypatch, tmp_path):
     assert all(call[1:3] == ("--app", "FixtureApp") for call in calls if call[0] == "locate")
     commands = [parse_all(script, width=436, height=356) for script in scripts]
     assert all(isinstance(command, Command) for turn in commands for command in turn)
+    assert commands[0][-1].raw == "click 222 54"
     assert [turn[0].raw for turn in commands] == ["click 42 54", "click 28 151"]
 
 
@@ -313,3 +318,11 @@ def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
         ]
     )
     assert asyncio.run(bench_live.bench_live(args, Config())) == 2
+
+
+def test_spoken_initials_allow_case_variation_but_require_the_correct_result():
+    assert bench_live.matches_label("Results for JEV", bench_live.EXPECT_SEARCH)
+    assert bench_live.matches_label("Opened JEV result 2", bench_live.EXPECT_OPEN)
+    assert not bench_live.matches_label("Opened JEV result 1", bench_live.EXPECT_OPEN)
+    assert not bench_live.matches_label("Opened JEV result 20", bench_live.EXPECT_OPEN)
+    assert not bench_live.matches_label("Opened JEF result 2", bench_live.EXPECT_OPEN)

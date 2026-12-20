@@ -96,4 +96,15 @@ import Testing
         }
         #expect(ChatGPTPlan.explainer.contains("never reads your Codex sign-in"))
     }
+
+    @Test func planModelPresetsAndEffortServeArguments() {
+        let ids = ChatGPTPlan.planModels.map(\.id)
+        #expect(ids.first == "auto")
+        #expect(ids.contains("gpt-6-luna") && ids.contains("gpt-6-sol") && ids.contains("gpt-6.1-sol") && ids.contains("default"))
+        #expect(ChatGPTPlan.efforts.map(\.id) == ["low", "medium", "high"])
+        #expect(ChatGPTPlan.serveArguments(effort: "low") == [])
+        #expect(ChatGPTPlan.serveArguments(effort: "medium") == ["--codex-effort", "medium"])
+        #expect(ChatGPTPlan.serveArguments(effort: "high") == ["--codex-effort", "high"])
+        #expect(ChatGPTPlan.serveArguments(effort: "--provider") == [])
+    }
 }

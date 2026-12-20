@@ -1,0 +1,161 @@
+{
+  "date": "2026-12-20",
+  "live": "gemini-live:gemini-4-live",
+  "fixture": "macOS FixtureApp, background app-only capture, synthetic speech, local decider, 18s deadline. No user tabs sent.",
+  "audio_probe": {
+    "scope": "Direct provider, synthetic macOS voice, first received audio and server interrupt event. Excludes playback.",
+    "connect_ms": [
+      478,
+      525,
+      481
+    ],
+    "speech_end_to_first_audio_ms": [
+      676,
+      710,
+      765
+    ],
+    "barge_in_to_server_interrupt_ms": [
+      255,
+      251,
+      257
+    ]
+  },
+  "runs": [
+    {
+      "planner": "gemini-computer-use:gemini-3.5-flash-lite",
+      "label_check": "exact",
+      "result_2_pressed": false,
+      "client": "headless",
+      "ok": false,
+      "end_to_first_ms": null,
+      "start_to_first_ms": null,
+      "action_to_verified_ms": null,
+      "end_to_verified_ms": null,
+      "frame_to_decided_ms": null,
+      "decided_to_posted_ms": null,
+      "posted_to_acked_ms": null,
+      "frames_to_model": 7,
+      "guard_passed": 27,
+      "guard_blocked": 0,
+      "guard_held": 0,
+      "guard_tripped": null,
+      "actions": []
+    },
+    {
+      "planner": "gemini-computer-use:gemini-3.5-flash-lite",
+      "label_check": "exact",
+      "result_2_pressed": false,
+      "client": "overlay",
+      "ok": false,
+      "end_to_first_ms": null,
+      "start_to_first_ms": null,
+      "action_to_verified_ms": null,
+      "end_to_verified_ms": null,
+      "frame_to_decided_ms": null,
+      "decided_to_posted_ms": null,
+      "posted_to_acked_ms": null,
+      "frames_to_model": 6,
+      "guard_passed": 27,
+      "guard_blocked": 0,
+      "guard_held": 0,
+      "guard_tripped": null,
+      "actions": []
+    },
+    {
+      "planner": "gemini:gemini-3.5-flash-lite",
+      "label_check": "exact",
+      "result_2_pressed": true,
+      "client": "headless",
+      "ok": false,
+      "end_to_first_ms": 2468,
+      "start_to_first_ms": 6548,
+      "action_to_verified_ms": null,
+      "end_to_verified_ms": null,
+      "frame_to_decided_ms": 2193,
+      "decided_to_posted_ms": 33,
+      "posted_to_acked_ms": 34,
+      "frames_to_model": 5,
+      "guard_passed": 27,
+      "guard_blocked": 0,
+      "guard_held": 0,
+      "guard_tripped": null,
+      "actions": [
+        "type #2 \"JEV\"",
+        "press #3",
+        "press #5"
+      ]
+    },
+    {
+      "planner": "gemini:gemini-3.5-flash-lite",
+      "label_check": "exact",
+      "result_2_pressed": true,
+      "client": "overlay",
+      "ok": false,
+      "end_to_first_ms": 2139,
+      "start_to_first_ms": 6219,
+      "action_to_verified_ms": null,
+      "end_to_verified_ms": null,
+      "frame_to_decided_ms": 1683,
+      "decided_to_posted_ms": 132,
+      "posted_to_acked_ms": 47,
+      "frames_to_model": 4,
+      "guard_passed": 22,
+      "guard_blocked": 0,
+      "guard_held": 0,
+      "guard_tripped": null,
+      "actions": [
+        "type #2 \"JEV\"",
+        "press #3",
+        "press #4"
+      ]
+    },
+    {
+      "planner": "gemini:gemini-3.5-flash-lite",
+      "label_check": "casefold",
+      "result_2_pressed": true,
+      "client": "headless",
+      "ok": true,
+      "end_to_first_ms": 2452,
+      "start_to_first_ms": 6532,
+      "action_to_verified_ms": 1529,
+      "end_to_verified_ms": 3981,
+      "frame_to_decided_ms": 1498,
+      "decided_to_posted_ms": 25,
+      "posted_to_acked_ms": 8,
+      "frames_to_model": 7,
+      "guard_passed": 19,
+      "guard_blocked": 0,
+      "guard_held": 0,
+      "guard_tripped": null,
+      "actions": [
+        "type #2 \"JEV\"",
+        "press #3",
+        "press #5"
+      ]
+    },
+    {
+      "planner": "gemini:gemini-3.5-flash-lite",
+      "label_check": "casefold",
+      "result_2_pressed": true,
+      "client": "overlay",
+      "ok": true,
+      "end_to_first_ms": 2199,
+      "start_to_first_ms": 6279,
+      "action_to_verified_ms": 1560,
+      "end_to_verified_ms": 3759,
+      "frame_to_decided_ms": 1823,
+      "decided_to_posted_ms": 36,
+      "posted_to_acked_ms": 33,
+      "frames_to_model": 3,
+      "guard_passed": 12,
+      "guard_blocked": 0,
+      "guard_held": 0,
+      "guard_tripped": null,
+      "actions": [
+        "type #2 \"JEV\"",
+        "press #3",
+        "press #5"
+      ]
+    }
+  ]
+}

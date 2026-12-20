@@ -202,11 +202,19 @@ public final class VoicePlayer {
     let node = AVAudioPlayerNode()
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     var started = false
+    var levels: [(end: TimeInterval, level: Double)] = []
+    var queuedUntil: TimeInterval = -.infinity
+    var mutedUntil: TimeInterval = -.infinity
     public var onLevel: ((Double) -> Void)?
 
     public init() {}
 
     public func play(_ pcm: Data) {
+        let now = ProcessInfo.processInfo.systemUptime
+        // A local barge-in has already stopped the queued audio. Drop delayed
+        // chunks from that old server turn briefly; otherwise they can restart
+        // the sentence after flush. New server audio is accepted afterward.
+        guard now >= mutedUntil else { return }
         let n = pcm.count / 2
         guard n > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else { return }
         buf.frameLength = AVAudioFrameCount(n)
@@ -214,7 +222,8 @@ public final class VoicePlayer {
         _ = samples.withUnsafeMutableBytes { pcm.copyBytes(to: $0) }
         let dst = buf.floatChannelData![0]
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
-        onLevel?(AudioLevel.level(samples))
+        let level = AudioLevel.level(samples)
+        onLevel?(level)
         if !started {
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
@@ -223,13 +232,41 @@ public final class VoicePlayer {
             started = true
         }
         node.scheduleBuffer(buf)
+        recordPlayback(now: ProcessInfo.processInfo.systemUptime, duration: Double(n) / 24_000, level: level)
+    }
+
+    func recordPlayback(now: TimeInterval, duration: TimeInterval, level: Double) {
+        levels.removeAll { $0.end <= now }
+        queuedUntil = max(now, queuedUntil) + duration
+        levels.append((queuedUntil, level))
+    }
+
+    /// Compare against the chunk expected to be playing, even if a later
+    /// quiet chunk has already arrived from the network.
+    public func playbackLevel(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> (level: Double, active: Bool) {
+        guard let current = levels.first(where: { now < $0.end }) else { return (0, false) }
+        return (current.level, started)
     }
 
     /// Barge-in: drop whatever is still queued.
-    public func flush() {
+    public func flush(suppressFor: TimeInterval) {
+        let now = ProcessInfo.processInfo.systemUptime
+        mutedUntil = max(mutedUntil, now + max(0, suppressFor))
+        queuedUntil = now
+        levels.removeAll()
         guard started else { return }
         node.stop()
         node.play()
+    }
+
+    public func flush() {
+        flush(suppressFor: 0)
+    }
+
+    /// A server-confirmed new turn is authoritative: clear any temporary
+    /// late-chunk suppression installed by a local onset before flushing.
+    public func resumeIncoming() {
+        mutedUntil = -.infinity
     }
 
     public func stop() {
@@ -237,5 +274,8 @@ public final class VoicePlayer {
         node.stop()
         engine.stop()
         started = false
+        levels.removeAll()
+        queuedUntil = -.infinity
+        mutedUntil = -.infinity
     }
 }

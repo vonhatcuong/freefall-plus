@@ -43,7 +43,7 @@ def run_frames(monkeypatch, *, act_t, until, held=()):
         now[0] += max(d, 1e-3)  # a tiny remainder must still move the clock (float absorption)
         await real_sleep(0)
 
-    async def wait_for(pred, timeout=5):
+    async def wait_for(pred, timeout=5, *, newest_only=False):
         nxt = (int(now[0] / 0.25) + 1) * 0.25
         if nxt >= until:
             raise Done
@@ -70,7 +70,7 @@ def run_frames(monkeypatch, *, act_t, until, held=()):
     agent.last_act_t = act_t
     agent.last_tool_t = act_t if act_t is not None else -1e9
     # Simulated time for the pacing loop only (built after the agent's queues and locks).
-    monkeypatch.setattr("freefall.live.agent.asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(agent, "_wait_for_activity", sleep)
     monkeypatch.setattr("freefall.live.agent.time", SimpleNamespace(monotonic=lambda: now[0]))
 
     async def go():
@@ -162,3 +162,27 @@ def test_resolver_retries_when_a_changed_frame_arrives(monkeypatch):
         assert found is not None and found.via == "ax" and query.await_count == 3
 
     asyncio.run(run())
+
+
+def test_exact_heartbeat_skips_decode_but_recovery_resends_a_full_frame(monkeypatch):
+    jpeg = screen(1)
+    frames = [Frame(jpeg, 64, 40, float(i), seq=i, meta={"hold_generation": g}) for i, g in enumerate((0, 0, 1), 1)]
+    ring = SimpleNamespace(wait_for=AsyncMock(side_effect=frames), newest=Mock(side_effect=frames))
+    backend = FakeLiveBackend()
+    backend.prefers_crops = True
+    backend.send_frame = AsyncMock(return_value=True)
+    agent = LiveAgent(SimpleNamespace(ring=ring), backend, None, None)
+    agent.frame_gap = lambda: 0
+    decode = Mock(wraps=Image.open)
+    monkeypatch.setattr(Image, "open", decode)
+
+    async def run():
+        try:
+            await agent._frames()
+        except StopAsyncIteration:
+            pass
+
+    asyncio.run(run())
+    assert decode.call_count == 2
+    assert [call.args for call in backend.send_frame.await_args_list] == [(frames[0], ""), (frames[2], "")]
+    assert agent.metrics.frames_skipped == 1

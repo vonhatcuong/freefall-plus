@@ -48,6 +48,7 @@ import json
 import os
 import platform
 import random
+import shlex
 import shutil
 import struct
 import subprocess
@@ -381,20 +382,22 @@ def replay_table(results: dict) -> str:
 def make_codex_stub(folder: Path) -> tuple[Path, Path]:
     """A `codex` executable that is tests/codex_stub.py (no model, no network),
     and the settings file it loads. Freefall gives Codex a trimmed
-    environment, so the settings travel in that file. BENCH_CODEX_START_MS
+    environment, so the settings travel in that file. CODEX_STUB_START_MS
     delays `app-server` before it answers: a cold start of that length."""
     folder.mkdir(parents=True, exist_ok=True)
     settings = folder / "settings.json"
     settings.write_text("{}")
     exe = folder / "codex"
-    exe.write_text(
-        f"#!{sys.executable}\nimport json, os, runpy, sys, time\n"
+    # A shebang splits the interpreter path at spaces in a checkout name.
+    # Quote the exact interpreter and script as shell arguments instead.
+    wrapper = folder / "stub.py"
+    wrapper.write_text(
+        "import json, os, runpy\n"
         f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
-        "if sys.argv[1:2] == ['app-server']:\n"
-        "    time.sleep(float(os.environ.get('BENCH_CODEX_START_MS') or 0) / 1000)\n"
         f"runpy.run_path({str(ROOT / 'tests' / 'codex_stub.py')!r}, run_name='__main__')\n",
         encoding="utf-8",
     )
+    exe.write_text(f'#!/bin/sh\nexec {shlex.join([sys.executable, str(wrapper)])} "$@"\n', encoding="utf-8")
     exe.chmod(0o755)
     return exe, settings
 
@@ -643,9 +646,7 @@ async def _run_all(args) -> dict:
             if codex_settings is not None:
                 turns = [[ln for ln in t.splitlines() if ln.strip()] for t in sc.script.split("---")]
                 codex_settings.write_text(
-                    json.dumps(
-                        {"CODEX_STUB_LINES": json.dumps(turns), "BENCH_CODEX_START_MS": str(args.codex_start_ms)}
-                    )
+                    json.dumps({"CODEX_STUB_LINES": json.dumps(turns), "CODEX_STUB_START_MS": str(args.codex_start_ms)})
                 )
             runs = []
             for i in range(1, args.runs + 1):

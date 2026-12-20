@@ -145,6 +145,22 @@ import Testing
         #expect(b.erase(name: "k0") != nil && b.kept == DrawLimits.maxKept - 1)
     }
 
+    @Test func replacingAnAnswerAtCapacityPreservesNotesAndDoesNotConsumeAnotherSlot() throws {
+        var b = DrawBoard()
+        b.maxKept = 2
+        let note = item(.card, id: "note", keep: true)
+        try b.add(note)
+        var old = item(.answer)
+        try b.add(old)
+        for name in ["first", "second", "second"] {
+            let next = item(.answer, id: name)
+            let removed = try b.add(next)
+            #expect(removed == [old.id])
+            #expect(b.items == [note, next])
+            old = next
+        }
+    }
+
     @Test func sameIdReplaces() throws {
         var b = DrawBoard()
         try b.add(item(id: "a"))

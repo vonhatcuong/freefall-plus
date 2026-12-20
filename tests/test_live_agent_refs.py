@@ -126,3 +126,30 @@ def test_drag_rejects_ungrounded_destination_coordinates():
             await s.live_stop()
 
     asyncio.run(run())
+
+
+def test_shorthand_scroll_lines_resolve_to_frame_centre():
+    """Gemini Live often emits `scroll down`, `scroll up 8` or `scroll down 0 5`
+    without coordinates. LiveAgent normalizes them to the frame centre so they
+    run on the first turn without a retry."""
+
+    async def run():
+        s = _session()  # 1280 x 831 frame -> centre (640, 415)
+        await s.live_start()
+        try:
+            a = s.live
+            r1, e1 = await a._resolve_line("scroll down")
+            assert e1 is None and r1 == "scroll 640 415 0 5", (r1, e1)
+
+            r2, e2 = await a._resolve_line("scroll up 8")
+            assert e2 is None and r2 == "scroll 640 415 0 -8", (r2, e2)
+
+            r3, e3 = await a._resolve_line("scroll down 0 6")
+            assert e3 is None and r3 == "scroll 640 415 0 6", (r3, e3)
+
+            r4, e4 = await a._resolve_line("scroll right 4")
+            assert e4 is None and r4 == "scroll 640 415 4 0", (r4, e4)
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())

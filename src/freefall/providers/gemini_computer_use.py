@@ -20,7 +20,7 @@ from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS
 from ._http import sse_json
 from .gemini import output_budget
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
-from .gemini import _drop_thinking_for_retry, default_thinking
+from .gemini import _drop_thinking_for_retry, default_thinking, resolve_thinking
 
 DEFAULT_MODEL = "gemini-4-neon"
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -410,11 +410,39 @@ def build_payload(
     return payload
 
 
+_PLAN_TOOL = ToolSpec(
+    "freefall_plan",
+    "Submit the next Freefall command lines in execution order, one command per array item. "
+    "Use the current #element IDs where available. Use done only when the task is complete.",
+    {
+        "type": "object",
+        "properties": {"lines": {"type": "array", "items": {"type": "string"}}},
+        "required": ["lines"],
+    },
+)
+
+
+def _plan_lines(args: Any) -> list[str]:
+    # Fail closed on extra fields, including a safety decision. Never interpret
+    # a malformed item as two commands or execute a partial array.
+    if not isinstance(args, Mapping) or set(args) != {"lines"}:
+        raise ProviderError("Invalid or safety-restricted Freefall plan")
+    lines = args["lines"]
+    if (
+        not isinstance(lines, list)
+        or not lines
+        or not all(isinstance(line, str) and line.strip() and line.splitlines() == [line] for line in lines)
+    ):
+        raise ProviderError("Invalid Freefall command array")
+    return lines
+
+
 class GeminiComputerUseProvider:
     """Provider that drives a Gemini Computer Use model and emits command lines."""
 
     supports_images = True
     supports_audio_in = False
+    native_click_at = True
     coordinate_space = "pixels"  # denormalizes the 0-999 grid itself before emitting lines
 
     def __init__(
@@ -448,6 +476,20 @@ class GeminiComputerUseProvider:
         self.require_confirmation_blocks = require_confirmation_blocks
         self.timing = StreamTiming()
 
+    def stream_plan(self, messages: list[Message], *, images: Sequence[Frame], max_tokens: int):
+        # Explicit function calls enter the same parser, element checks and
+        # safety gate as other planners. Plain model text is never executed.
+        if self.excluded_predefined_functions:
+            # A generic command tool would reintroduce actions the caller excluded.
+            return self.stream(messages, images=images, max_tokens=max_tokens)
+        instruction = Message(
+            "system",
+            "Output transport for this turn: submit the command lines described above as a freefall_plan "
+            "function call. Never print commands as chat text. Prefer freefall_plan for #element actions, "
+            "questions and done. Do not duplicate actions across tools. Plain text cannot control the computer.",
+        )
+        return self.stream([*messages, instruction], images=images, tools=[_PLAN_TOOL], max_tokens=max_tokens)
+
     async def stream(
         self,
         messages: list[Message],
@@ -459,6 +501,7 @@ class GeminiComputerUseProvider:
         if not self._key:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
 
+        planning = any(tool is _PLAN_TOOL for tool in tools)
         width = images[-1].width if images else self.default_width
         height = images[-1].height if images else self.default_height
         url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
@@ -488,6 +531,10 @@ class GeminiComputerUseProvider:
                 buf.clear()
                 if not combined:
                     return None
+                if planning:
+                    raise ProviderError(
+                        "Gemini Computer Use returned text instead of a planner tool call. No text was executed."
+                    )
                 return format_say(combined) + "\n"
 
             try:
@@ -522,6 +569,12 @@ class GeminiComputerUseProvider:
                                     self.timing.mark_token()
                                     yielded = True
                                     yield pending
+                                if planning and fc.get("name") == _PLAN_TOOL.name:
+                                    commands = _plan_lines(fc.get("args"))
+                                    self.timing.mark_token()
+                                    yielded = True
+                                    yield "\n".join(commands) + "\n"
+                                    continue
                                 lines = action_to_lines(
                                     str(fc.get("name", "")),
                                     fc.get("args"),
@@ -529,6 +582,10 @@ class GeminiComputerUseProvider:
                                     height=height,
                                     require_confirmation_blocks=self.require_confirmation_blocks,
                                 )
+                                if planning and any(line.startswith("say ") for line in lines):
+                                    # A blocked or unsupported native action cannot be
+                                    # followed by a dependent action or a success claim.
+                                    raise ProviderError("Gemini Computer Use action was blocked or unsupported")
                                 for line in lines:
                                     self.timing.mark_token()
                                     yielded = True
@@ -562,8 +619,16 @@ class GeminiComputerUseProvider:
 
 
 def create(model: str, config: Any) -> GeminiComputerUseProvider:
+    chosen = model or DEFAULT_MODEL
+    level = getattr(config, "thinking_level", "")
+    if level:
+        resolved = resolve_thinking(chosen, level)
+        thinking_level = resolved.get("thinkingLevel") if resolved else None
+    else:
+        thinking_level = "auto"
     return GeminiComputerUseProvider(
-        model=model or DEFAULT_MODEL,
+        model=chosen,
         api_key=config.api_key("gemini"),
         base_url=config.base_url("gemini") or DEFAULT_BASE_URL,
+        thinking_level=thinking_level,
     )

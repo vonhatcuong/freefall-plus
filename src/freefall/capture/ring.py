@@ -78,13 +78,18 @@ class FrameRing:
                     return f
         return None
 
-    async def wait_for(self, predicate, timeout: float, poll: float | None = None) -> Frame | None:
+    async def wait_for(
+        self, predicate, timeout: float, poll: float | None = None, *, newest_only: bool = False
+    ) -> Frame | None:
         """Wait for a matching frame. Pass poll for predicates that can change without a push."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         while True:
             with self._lock:
-                for f in self._frames:
+                # Live readers compare the newest object with their last observation.
+                # Client sequence numbers can restart after capture recovery.
+                frames = (self._frames[-1],) if newest_only and self._frames else self._frames
+                for f in frames:
                     if predicate(f):
                         return f
                 remaining = deadline - loop.time()

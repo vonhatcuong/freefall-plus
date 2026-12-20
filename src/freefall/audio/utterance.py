@@ -33,14 +33,20 @@ def heard_speech(pcm: bytes, rate: int) -> bool:
 
 # [BLANK_AUDIO], [ Silence ], (coughs), (music), *laughs*, ♪ ... ♪
 _TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+")
+# Subtitle / timestamp hallucinations emitted by LLM STT on ambient noise or media bleed:
+# standalone "00:00" / "0:01:23", or subtitle lines starting with "00:00 - 00:08 ...".
+_ONLY_TIMESTAMP = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?(?:\s*[-–—]\s*\d{1,2}:\d{2}(?::\d{2})?)?$")
+_SUBTITLE_RANGE = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?\s*[-–—]\s*\d{1,2}:\d{2}(?::\d{2})?\b")
 
 
 def clean_transcript(text: str) -> str:
-    """The spoken words only; "" when the transcript holds nothing but noise tags."""
-    words = _TAGS.sub(" ", text or "")
+    """The spoken words only; "" when the transcript holds nothing but noise tags or timestamps."""
+    words = " ".join(_TAGS.sub(" ", text or "").split())
+    if not words or _ONLY_TIMESTAMP.match(words) or _SUBTITLE_RANGE.match(words):
+        return ""
     if not any(unicodedata.category(ch)[0] in "LN" for ch in words):
         return ""
-    return " ".join(words.split())
+    return words
 
 
 def _norm(text: str) -> str:

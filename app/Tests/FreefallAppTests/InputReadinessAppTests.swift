@@ -107,3 +107,40 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     #expect(s.checkReadiness(for: .typed) == nil)
     #expect(recorded().count == 1)
 }
+
+@MainActor @Test func activeTaskKeepsDraftUntilExplicitResubmission() {
+    let (s, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .denied))
+    s.tasks = []
+    TaskBook.update(TaskUpdated(taskID: "1", state: "active", title: "Search"),
+                    session: s.brainSession, mode: "drive", in: &s.tasks)
+    s.draft = "scroll down"
+    #expect(!s.ask(s.draft))
+    #expect(s.draft == "scroll down")
+    #expect(s.pendingText.isEmpty)
+    TaskBook.update(TaskUpdated(taskID: "1", state: "stopped", title: "Search"),
+                    session: s.brainSession, mode: "drive", in: &s.tasks)
+    #expect(s.draft == "scroll down")
+    #expect(s.ask(s.draft))
+    #expect(s.draft.isEmpty)
+}
+
+@MainActor @Test func questionKeepsContextAndOldSessionDoesNotBlockReply() {
+    let enabled = HistoryStore.enabled
+    HistoryStore.enabled = false
+    defer { HistoryStore.enabled = enabled }
+    let (s, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .denied))
+    s.tasks = []
+    TaskBook.update(TaskUpdated(taskID: "old", state: "active", title: "Previous task"),
+                    session: "previous-session", mode: "drive", in: &s.tasks)
+    var question = TaskUpdated(taskID: "2", state: "done", title: "Find music", notes: ["Which album?"])
+    question.needs_input = true
+    s.taskUpdated(question)
+    #expect(s.current == nil)
+    #expect(s.waitingForReply)
+    #expect(s.answer == "Which album?")
+    #expect(s.userTranscript == "Find music")
+    #expect(!s.ask("  "))
+    #expect(s.waitingForReply)
+    #expect(s.ask("The second album"))
+    #expect(!s.waitingForReply)
+}

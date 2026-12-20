@@ -229,6 +229,19 @@ class ProviderGrounder:
             Message("system", "You are a GUI grounding model. Output one command line only."),
             Message("user", prompt),
         ]
+        # The CU adapter intentionally quotes prose as say, even if it looks
+        # like a command. Ask for its native function and let it scale once.
+        native = getattr(self.provider, "native_click_at", False)
+        if native:
+            msgs = [
+                Message(
+                    "system",
+                    "Locate a single visible UI target using the native computer use click_at function. "
+                    "Use its normalized coordinates. Never write coordinates or commands as text. "
+                    "If absent or ambiguous, reply not found without calling a tool.",
+                ),
+                Message("user", f"Click the center of: {target}."),
+            ]
         text = ""
         self.calls += 1
         async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=200):
@@ -236,6 +249,8 @@ class ProviderGrounder:
         t = getattr(self.provider, "timing", None)
         self.input_tokens += getattr(t, "input_tokens", 0) or 0
         self.output_tokens += getattr(t, "output_tokens", 0) or 0
+        if native and (len(text.strip().splitlines()) != 1 or not text.strip().startswith("click ")):
+            return None
         for line in text.splitlines():
             if grid:
                 p = parse_line(line, width=GRID + 1, height=GRID + 1)
@@ -265,12 +280,14 @@ class Resolver:
         *,
         elements: ElementStore | None = None,
         ring: FrameRing | None = None,
+        frame_ready: Callable[[Frame], bool] | None = None,
     ):
         self.ax_query = ax_query
         self.elements = elements
         self.ring = ring  # a changed frame wakes a pending AX retry
         self.grounder = grounder
         self.frame = frame
+        self.frame_ready = frame_ready
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.max_choices = max_choices
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
@@ -374,13 +391,14 @@ class Resolver:
                 self.stats["ax_choice"] += 1
                 return self._found(c, "ax+choice", t0, 0.8)
         frame = self.frame()
-        if self.grounder is not None and frame is not None:
+        if self.grounder is not None and frame is not None and (not self.frame_ready or self.frame_ready(frame)):
             try:
                 async with asyncio.timeout(15):
                     pt = await self.grounder.locate(target, frame)
             except Exception:
                 pt = None
-            if pt:
+            # A screen hold may have started and ended during inference.
+            if pt and (not self.frame_ready or self.frame_ready(frame)):
                 self.stats["grounder"] += 1
                 return Found(
                     pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7

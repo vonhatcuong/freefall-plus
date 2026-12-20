@@ -1,0 +1,80 @@
+{
+  "date": "2026-12-20",
+  "config": {
+    "grounder": "gemini-computer-use:gemini-4-hydrogen",
+    "live_thinking_level": "low",
+    "codex_effort": "medium",
+    "stt_language": "vi",
+    "live_provider": "gemini-live:gemini-4-live",
+    "provider": "chatgpt:gpt-6.1-terra",
+    "decider": "gemini-decision:gemini-decision-2",
+    "stt": "gemini:gemini-3.5-flash-lite"
+  },
+  "task": "Mở YouTube, tìm nhạc Lofi và phát video thứ hai.",
+  "method": "Real models, synthesized Vietnamese speech, Drive WebSocket client with synthetic 1024x720 screens. Simulated second result bounds x=32..964 y=402..474. Times in seconds from end of voiced audio. No real browser latency or playback measured. Grounder probed independently, since Live delegated to ChatGPT.",
+  "runs": [
+    {
+      "stage": "before",
+      "mode": "live",
+      "query": "Lofi",
+      "open_s": 10.16,
+      "click_s": 17.82,
+      "click": "click 281 426",
+      "done_s": 19.14,
+      "grounder_probe": "grounder None 4.01"
+    },
+    {
+      "stage": "before",
+      "mode": "planner",
+      "query": "lofi",
+      "open_s": 9.46,
+      "click_s": 18.08,
+      "click": "click 294 429",
+      "done_s": 18.58,
+      "grounder_probe": "grounder None 4.01"
+    },
+    {
+      "stage": "after",
+      "mode": "live",
+      "query": "nhạc Lofi",
+      "open_s": 9.96,
+      "click_s": 16.23,
+      "click": "click 293 427",
+      "done_s": 23.52,
+      "grounder_probe": "grounder (497, 437) 4.75"
+    },
+    {
+      "stage": "after",
+      "mode": "planner",
+      "query": "nhạc lofi",
+      "open_s": 7.47,
+      "click_s": 13.9,
+      "click": "click 287 427",
+      "done_s": 14.34,
+      "grounder_probe": "grounder (497, 437) 4.75"
+    }
+  ],
+  "native_click_at_trials": [
+    {
+      "x": 497,
+      "y": 437,
+      "seconds": 2.22
+    },
+    {
+      "x": 497,
+      "y": 437,
+      "seconds": 3.16
+    },
+    {
+      "x": 497,
+      "y": 437,
+      "seconds": 3.34
+    }
+  ],
+  "separate_fixture_baseline": {
+    "scope": "English, default Codex effort, FixtureApp background overlay. Excluded from Vietnamese Drive timings.",
+    "live": "2/2",
+    "planner": "1/2",
+    "failure": "Duplicated search term JEV, JEV"
+  }
+}

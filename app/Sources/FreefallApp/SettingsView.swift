@@ -84,8 +84,20 @@ struct SettingsView: View {
                     }
                     Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
                 }
+                Toggle(isOn: $state.showControlBar) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Show floating control bar")
+                        Text("A compact \"Control computer\" pill with one-click Live voice and a steady reply pop-up.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
                 Toggle("Show the buddy", isOn: $state.showBuddy)
-                Toggle("Follow my cursor when idle", isOn: $state.followCursor)
+                if state.showBuddy {
+                    Toggle("Only show buddy while Freefall is in control", isOn: $state.buddyOnlyWhenControlling)
+                    if !state.buddyOnlyWhenControlling {
+                        Toggle("Follow my cursor when idle", isOn: $state.followCursor)
+                    }
+                }
             }
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
@@ -185,6 +197,38 @@ struct SettingsView: View {
                 }
             }
             ModelPicksNote(provider: state.provider, model: state.model)
+            if state.provider == "Gemini" {
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("Gemini model", selection: Binding(get: {
+                        ModelPipeline.geminiModels.contains(where: { $0.id == state.model }) ? state.model : "__custom__"
+                    }, set: { chosen in
+                        guard chosen != "__custom__" else { return }
+                        state.model = chosen
+                        state.brainSettingsChanged()
+                    })) {
+                        ForEach(ModelPipeline.geminiModels) { Text($0.label).tag($0.id) }
+                        if !ModelPipeline.geminiModels.contains(where: { $0.id == state.model }) {
+                            Text("Custom (\(state.model))").tag("__custom__")
+                        }
+                    }
+                    Text("Direct Gemini API (~1.2–2.3 s/step, 0 CLI wrapper overhead, native 0–1000 vision coordinates).")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            if state.provider == "Antigravity plan" {
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("Antigravity model", selection: Binding(get: {
+                        ModelPipeline.antigravityModels.contains(where: { $0.id == state.model }) ? state.model : "default"
+                    }, set: { chosen in
+                        state.model = chosen
+                        state.brainSettingsChanged()
+                    })) {
+                        ForEach(ModelPipeline.antigravityModels) { Text($0.label).tag($0.id) }
+                    }
+                    Text("Runs your signed-in local `agy acp --sandbox` CLI directly (no token scraping). Sign in once in Terminal with `agy` or `agy acp --login`.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
             ChatGPTPlanRow(state: state)
         }
     }
@@ -207,9 +251,117 @@ struct SettingsView: View {
     @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyAccount = "OPENAI_API_KEY"
 
+    var modelPipelineSection: some View {
+        Section(header: FormHeader("Active pipeline & thinking")) {
+            VStack(alignment: .leading, spacing: 4) {
+                pipelineSummaryRow("Planner", value: "\(state.providerSpec)  (\(state.useChatGPTPlan ? state.codexEffort : state.plannerThinking))")
+                pipelineSummaryRow("Live voice", value: "\(LiveProviders.forApp(state.liveProvider))  (\(state.liveThinking))")
+                pipelineSummaryRow("Decision", value: state.deciderSpec ?? (state.decider.isEmpty ? "auto" : state.decider))
+                pipelineSummaryRow("Grounder", value: state.grounder == ModelPipeline.axOnlyGrounderID ? "AX only" : (state.grounder.isEmpty ? "auto" : state.grounder))
+            }
+            .padding(.vertical, 2)
+
+            if state.useChatGPTPlan {
+                Picker("Planner thinking", selection: Binding(get: { state.codexEffort }, set: { effort in
+                    state.codexEffort = effort
+                    state.brainSettingsChanged()
+                })) {
+                    ForEach(ChatGPTPlan.efforts, id: \.id) { Text($0.label).tag($0.id) }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Picker("Planner thinking", selection: Binding(get: { state.plannerThinking }, set: { level in
+                        state.plannerThinking = level
+                        state.brainSettingsChanged()
+                    })) {
+                        ForEach(ModelPipeline.plannerThinkingLevels) { Text($0.label).tag($0.id) }
+                    }
+                    if let note = ModelPipeline.plannerThinkingLevels.first(where: { $0.id == state.plannerThinking })?.note {
+                        Text(note).font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Picker("Live voice model", selection: Binding(get: {
+                    let current = LiveProviders.forApp(state.liveProvider)
+                    return ModelPipeline.liveModels.contains(where: { $0.id == current }) ? current : "__custom__"
+                }, set: { chosen in
+                    guard chosen != "__custom__" else { return }
+                    state.liveProvider = chosen
+                    state.brainSettingsChanged()
+                })) {
+                    ForEach(ModelPipeline.liveModels) { Text($0.label).tag($0.id) }
+                    if !ModelPipeline.liveModels.contains(where: { $0.id == LiveProviders.forApp(state.liveProvider) }) {
+                        Text("Custom (\(LiveProviders.forApp(state.liveProvider)))").tag("__custom__")
+                    }
+                }
+                if let note = ModelPipeline.liveModels.first(where: { $0.id == LiveProviders.forApp(state.liveProvider) })?.note {
+                    Text(note).font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Picker("Live thinking", selection: Binding(get: { state.liveThinking }, set: { level in
+                    state.liveThinking = level
+                    state.brainSettingsChanged()
+                })) {
+                    ForEach(ModelPipeline.liveThinkingLevels) { Text($0.label).tag($0.id) }
+                }
+                if let note = ModelPipeline.liveThinkingLevels.first(where: { $0.id == state.liveThinking })?.note {
+                    Text(note).font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Picker("Decision & verifier", selection: Binding(get: {
+                    ModelPipeline.deciders.contains(where: { $0.id == state.decider }) ? state.decider : "__custom__"
+                }, set: { chosen in
+                    guard chosen != "__custom__" else { return }
+                    state.decider = chosen
+                    state.brainSettingsChanged()
+                })) {
+                    ForEach(ModelPipeline.deciders) { Text($0.label).tag($0.id) }
+                    if !ModelPipeline.deciders.contains(where: { $0.id == state.decider }) {
+                        Text("Custom (\(state.decider))").tag("__custom__")
+                    }
+                }
+                if let note = ModelPipeline.deciders.first(where: { $0.id == state.decider })?.note {
+                    Text(note).font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Picker("Click grounder", selection: Binding(get: {
+                    ModelPipeline.grounders.contains(where: { $0.id == state.grounder }) ? state.grounder : "__custom__"
+                }, set: { chosen in
+                    guard chosen != "__custom__" else { return }
+                    state.grounder = chosen
+                    state.brainSettingsChanged()
+                })) {
+                    ForEach(ModelPipeline.grounders) { Text($0.label).tag($0.id) }
+                    if !ModelPipeline.grounders.contains(where: { $0.id == state.grounder }) {
+                        Text("Custom (\(state.grounder))").tag("__custom__")
+                    }
+                }
+                if let note = ModelPipeline.grounders.first(where: { $0.id == state.grounder })?.note {
+                    Text(note).font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+        }
+    }
+
+    func pipelineSummaryRow(_ role: String, value: String) -> some View {
+        HStack(spacing: 8) {
+            Text(role).font(T.caption).foregroundStyle(P.ink3).frame(width: 66, alignment: .leading)
+            Text(value).font(T.mono).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+        }
+    }
+
     var models: some View {
         Form {
             brainSection
+            modelPipelineSection
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
@@ -355,6 +507,13 @@ struct SettingsView: View {
     var voice: some View {
         Form {
             Section(header: FormHeader("Voice")) {
+                Picker("Floating bar 🎤 button", selection: $state.controlBarMicMode) {
+                    ForEach(ControlBar.MicMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                Text(state.controlBarMicMode == .directVoice
+                     ? "Click 🎤 once to stay listening hands-free: every spoken command auto-sends straight to the Planner when you pause, and keeps listening for the next one (no Live WebSocket or Grounder)."
+                     : "Click 🎤 to toggle always-on hands-free Gemini Live.")
+                    .font(T.callout).foregroundStyle(P.ink2)
                 Picker("Microphone", selection: Binding(get: { state.companion.microphoneUID ?? "" },
                                                         set: { state.companion.microphoneUID = $0.isEmpty ? nil : $0 })) {
                     Text("System default").tag("")

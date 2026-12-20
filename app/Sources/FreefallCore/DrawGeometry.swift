@@ -318,15 +318,28 @@ public struct DrawBoard: Equatable, Sendable {
 
     public var kept: Int { items.filter(\.keep).count }
 
-    /// Add (or replace the drawing with the same @id). Returns the ids of
-    /// drawings it pushed out (the oldest ones not kept).
+    /// Return displaced identities so the overlay can discard stale hit areas.
     @discardableResult
     public mutating func add(_ item: DrawItem) throws -> [String] {
+        // Answers share one slot, even across turns with different or absent
+        // @ids. Stage the replacement so a rejected update leaves the old card.
+        if item.spec.shape == .answer, let i = items.firstIndex(where: { $0.spec.shape == .answer }) {
+            var next = self
+            let previous = next.items.remove(at: i)
+            let displaced = try next.insert(item)
+            self = next
+            return [previous.id] + displaced
+        }
+        return try insert(item)
+    }
+
+    private mutating func insert(_ item: DrawItem) throws -> [String] {
         if let name = item.name, let i = items.firstIndex(where: { $0.name == name }) {
             let wasKept = items[i].keep
             if item.keep && !wasKept && kept >= maxKept { throw DrawError.limit("draw_limit: at most \(maxKept) kept drawings") }
+            let previous = items[i]
             items[i] = item
-            return []
+            return [previous.id]
         }
         if item.keep && kept >= maxKept { throw DrawError.limit("draw_limit: at most \(maxKept) kept drawings; erase some first") }
         var evicted: [String] = []

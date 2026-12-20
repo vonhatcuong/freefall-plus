@@ -7,6 +7,7 @@ import asyncio
 import importlib.util
 import os
 import socket
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -149,6 +150,16 @@ def test_trace_runs_offline_through_the_real_wire(bench, tmp_path, monkeypatch, 
     assert scroll["planner_turns"] == 0 and scroll["action_ms"] is not None
     click = results["click"][0]
     assert click["ok"] and click["pointer_ms"] is not None and click["pointer_ms"] <= click["action_ms"], click
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the Codex benchmark needs a POSIX executable")
+def test_codex_stub_handles_spaces_in_interpreter_and_scratch_paths(bench, tmp_path, monkeypatch):
+    interpreter = tmp_path / "Python's interpreter"
+    interpreter.symlink_to(sys.executable)
+    monkeypatch.setattr(sys, "executable", str(interpreter))
+    exe, _ = bench.make_codex_stub(tmp_path / "scratch dir")
+    result = subprocess.run([exe, "features", "list"], capture_output=True, text=True, check=True, timeout=10)
+    assert "shell_tool" in result.stdout
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")

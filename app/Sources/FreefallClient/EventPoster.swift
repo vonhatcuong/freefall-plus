@@ -105,6 +105,19 @@ public final class CGEventPoster: EventPoster {
             if e.ms > 0 { usleep(useconds_t(e.ms) * 1000) }
         case .mouseMove, .mouseDown, .mouseUp, .mouseDrag:
             let t = mouseTypes(e.button)
+            if target == .system, e.kind == .mouseMove {
+                let start = currentPoint(.system)
+                let waypoints = CursorGlide.points(from: start, to: point)
+                if waypoints.count > 1 {
+                    for wp in waypoints.dropLast() {
+                        if let step = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: wp, mouseButton: t.cg) {
+                            tag(step, flags: e.flags)
+                            deliver(step, .system)
+                            usleep(6_500)
+                        }
+                    }
+                }
+            }
             let type: CGEventType
             switch e.kind {
             case .mouseMove: type = .mouseMoved
@@ -124,8 +137,14 @@ public final class CGEventPoster: EventPoster {
                 ev.setIntegerValueField(Self.windowUnderPointer, value: Int64(wid))
                 ev.setIntegerValueField(Self.windowThatCanHandle, value: Int64(wid))
             }
+            if target == .system, e.kind == .mouseDown {
+                usleep(6_000)  // let window server / browser hover settle before press
+            }
             tag(ev, flags: e.flags)
             deliver(ev, target)
+            if target == .system, e.kind == .mouseDown {
+                usleep(10_000)  // brief physical press hold before mouseUp
+            }
             lastPoint[target] = point
         case .keyDown, .keyUp:
             // Character keys follow the user's layout (AZERTY code 0 is "q").

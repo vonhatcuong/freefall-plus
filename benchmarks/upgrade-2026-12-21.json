@@ -1,0 +1,167 @@
+{
+  "date": "2026-12-21",
+  "build": "Freefall-Preview-20261221",
+  "signature": "ad hoc, hardened runtime, codesign --verify --strict --deep passed",
+  "executable_sha256": "3ba1ad525e7e3612b71081eb0aadfca8418dc4400d9f5cc4ce90ea74dc8eb144",
+  "tests": {
+    "python_selected_passed": 762,
+    "swift_selected_passed": 46
+  },
+  "onboarding_dry_run": {
+    "ok": true,
+    "demo": "done",
+    "planned_steps": 5,
+    "seconds": 0.7,
+    "disclosure_accepted_at_start": false,
+    "disclosure_gate_held": true,
+    "brain_bundled": false,
+    "provider": "Demo"
+  },
+  "fixture_method": "macOS FixtureApp only, background capture, overlay, WAV timing and scripted transcript, local decider. Verification reads the actual opened label. The script changed between the first two groups. They are not a model speed comparison.",
+  "fixture": {
+    "scripted_return": [
+      {
+        "run": 1,
+        "ok": false,
+        "end_to_first_ms": 421,
+        "action_to_verified_ms": null,
+        "end_to_verified_ms": null,
+        "guard_passed": 15,
+        "guard_held": 0,
+        "guard_blocked": 0,
+        "guard_tripped": null
+      },
+      {
+        "run": 2,
+        "ok": false,
+        "end_to_first_ms": 439,
+        "action_to_verified_ms": null,
+        "end_to_verified_ms": null,
+        "guard_passed": 15,
+        "guard_held": 0,
+        "guard_blocked": 0,
+        "guard_tripped": null
+      },
+      {
+        "run": 3,
+        "ok": false,
+        "end_to_first_ms": 398,
+        "action_to_verified_ms": null,
+        "end_to_verified_ms": null,
+        "guard_passed": 15,
+        "guard_held": 0,
+        "guard_blocked": 0,
+        "guard_tripped": null
+      }
+    ],
+    "scripted_search_button": [
+      {
+        "run": 1,
+        "ok": true,
+        "end_to_first_ms": 440,
+        "action_to_verified_ms": 326,
+        "end_to_verified_ms": 766,
+        "guard_passed": 8,
+        "guard_held": 0,
+        "guard_blocked": 0,
+        "guard_tripped": null
+      },
+      {
+        "run": 2,
+        "ok": true,
+        "end_to_first_ms": 457,
+        "action_to_verified_ms": 290,
+        "end_to_verified_ms": 747,
+        "guard_passed": 7,
+        "guard_held": 0,
+        "guard_blocked": 0,
+        "guard_tripped": null
+      },
+      {
+        "run": 3,
+        "ok": true,
+        "end_to_first_ms": 405,
+        "action_to_verified_ms": 300,
+        "end_to_verified_ms": 705,
+        "guard_passed": 7,
+        "guard_held": 0,
+        "guard_blocked": 0,
+        "guard_tripped": null
+      }
+    ],
+    "chatgpt:gpt-6.1-terra": [
+      {
+        "run": 1,
+        "ok": true,
+        "end_to_first_ms": 417,
+        "action_to_verified_ms": 8714,
+        "end_to_verified_ms": 9131,
+        "guard_passed": 13,
+        "guard_held": 0,
+        "guard_blocked": 0,
+        "guard_tripped": null
+      },
+      {
+        "run": 2,
+        "ok": true,
+        "end_to_first_ms": 387,
+        "action_to_verified_ms": 6845,
+        "end_to_verified_ms": 7232,
+        "guard_passed": 12,
+        "guard_held": 0,
+        "guard_blocked": 0,
+        "guard_tripped": null
+      },
+      {
+        "run": 3,
+        "ok": true,
+        "end_to_first_ms": 813,
+        "action_to_verified_ms": 6776,
+        "end_to_verified_ms": 7589,
+        "guard_passed": 12,
+        "guard_held": 0,
+        "guard_blocked": 0,
+        "guard_tripped": null
+      }
+    ]
+  },
+  "safari_observation": {
+    "driver": "separate UI automation, not Freefall, elapsed includes automation overhead",
+    "google_query": "site:iana.org example domains documentation RFC 2606",
+    "destination": "https://www.iana.org/help/example-domains",
+    "open_find_ms": 746,
+    "find_one_match_ms": 484,
+    "find_zero_matches_ms": 478,
+    "back_ms": 1045,
+    "forward_ms": 981,
+    "in_place_translation_verified": false
+  },
+  "routing": {
+    "before": {
+      "source": "search-route-before.json",
+      "simulated_screens": true,
+      "passed": 3,
+      "n": 3,
+      "median_ms": {
+        "open": 6501,
+        "click": 10451,
+        "elapsed": 14308
+      }
+    },
+    "after": {
+      "source": "search-route-after.json",
+      "simulated_screens": true,
+      "passed": 3,
+      "n": 3,
+      "median_ms": {
+        "open": 2,
+        "click": 8770,
+        "elapsed": 12834
+      }
+    }
+  },
+  "guide": {
+    "source": "public-guide-2026-12-21.json",
+    "review": "4/4 by inspection. Live public GET responses rendered into images locally. No OS events."
+  }
+}

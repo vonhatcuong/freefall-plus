@@ -57,6 +57,25 @@ import Testing
         #expect(off.extent == img.extent)
     }
 
+    @Test func unverifiedWebPagesFlowImmediatelyWhenHoldDisabledWhileRealPasswordsStayMasked() {
+        let mask = SecureFieldMask()
+        mask.trusted = { true }
+        mask.holdUnverifiedWebPages = false
+        mask.scan = { _ in .init(rects: [Self.field], capped: true) }
+
+        mask.focused = { _ in .webArea(page: 42) }
+        #expect(mask.verdict(.screen(front: nil)) == .mask([]))
+
+        mask.focused = { _ in .hiddenPage }
+        #expect(mask.verdict(.screen(front: nil)) == .mask([]))
+
+        mask.focused = { _ in .secure(Self.secureField) }
+        #expect(mask.verdict(.screen(front: nil)) == .mask([Self.secureField]))
+
+        mask.focused = { _ in .noBounds }
+        #expect(mask.verdict(.screen(front: nil)) == .hold(.noBounds))
+    }
+
     @Test func heldFramesAreNotSentAndSayWhyOnce() throws {
         var frames = [CapturedFrame]()
         var logs = [String](), errors = [String]()

@@ -61,6 +61,13 @@ on one side and not here fails the tests.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
+## Planner questions
+
+A `task.updated` event with `state: "done"` and `needs_input: true` means
+the planner closed its turn to ask the user a question. Show a waiting
+indicator and the question from the notes. A reply starts another request.
+Only show success when the state is done and this flag is absent or false.
+
 ## Saved routines
 
 A client that owns local routines advertises `routines` in `session.create`.
