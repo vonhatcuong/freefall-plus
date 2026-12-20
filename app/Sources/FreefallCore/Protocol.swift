@@ -637,6 +637,8 @@ public struct NamedRoutine: Codable, Equatable, Sendable {
 }
 
 public struct TaskUpdated: Codable, Equatable, Sendable {
+    public var needs_input: Bool? = nil
+    public var displayState: String { state == "done" && needs_input == true ? "needs_input" : state }
     public var routine: RoutinePlan? = nil
     public var task_id: String
     public var state: String
@@ -673,6 +675,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
             notes = nil
         }
         origin = try? c.decode(String.self, forKey: .origin)
+        needs_input = try? c.decode(Bool.self, forKey: .needs_input)
         routine = try? c.decode(RoutinePlan.self, forKey: .routine)
     }
 }
@@ -703,7 +706,7 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
 }
 
 public enum Freefall {
-    public static let version = "0.3.0"
+    public static let version = "0.3.1"
     public static let clientName = "Freefall.app/0.3"
     /// Value put in kCGEventSourceUserData on every event Freefall posts, so the
     /// listen-only tap can tell agent input from user input. Same as the Python core.

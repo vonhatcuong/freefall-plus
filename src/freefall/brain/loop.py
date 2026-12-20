@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from typing import Callable, TextIO, Protocol
 
 from ..console import pad, truncate
+from ..instant import app_search_prefix, video_search_prefix
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
 from ..act.focus import FrontApp, bring_to_front
@@ -210,6 +211,7 @@ class BrainConfig:
     draw_visible: bool = False
     # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
+    direct_request: bool = False  # typed or dictated, never a replay or a model-authored task
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, Start, the app switcher) never reach the system. They are
     # refused here with feedback, and the rest of that turn is skipped: its
@@ -512,6 +514,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self._navigation_pending = False
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
@@ -1407,6 +1410,8 @@ class Brain:
             timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)
             timing.extra["risk_backend"] = verdict.backend
         if verdict.action == "deny":
+            if verdict.reason.endswith("(not confirmed)"):
+                timing.extra["not_confirmed"] = True
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
             timing.dispatched_t = self.clock.now()
@@ -1840,12 +1845,39 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        # Native computer-use adapters can supply a planner-specific tool
+        # channel. Grounding and ordinary chat keep their own output contract.
+        stream_plan = getattr(self.provider, "stream_plan", self.provider.stream)
+        prefix = None
+        if (
+            turn == 1
+            and self.cfg.direct_request
+            and self.cfg.app_client
+            and not (self.cfg.guide or self.cfg.dry_run or self.cfg.private_drive)
+            and resolve_platform(self.cfg.platform) == "macos"
+            and not self.gate.held_keys()
+            and not self.gate.mouse_held()
+        ):
+            if self.cfg.background:
+                prefix = app_search_prefix(self.task, table, frame.seq)
+            else:
+                prefix = video_search_prefix(self.task, self.frontmost_app())
+        if prefix:
+            # Use the ordinary parser, gate and acknowledgment path. End this
+            # turn at navigation so the model sees the destination, not Finder.
+            async def local_navigation():
+                yield prefix + "\n"
+
+            stream = local_navigation()
+            self._log("local_navigation", turn=turn, route="app_search" if self.cfg.background else "video_search")
+        else:
+            stream = stream_plan(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
 
         done_queued = False
+        deferred = False
         cut = ""
         # A rejected line stops the rest of its reply: the lines after it were
         # written on the assumption that it ran (`type #7 "..."` refused, then
@@ -1855,7 +1887,7 @@ class Brain:
         skipped: list[str] = []
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued, rejected
+            nonlocal n_cmds, done_queued, rejected, deferred
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -1864,6 +1896,17 @@ class Brain:
                     self.print(f"ignored after done: {p.raw}")
                     self._log("after_done", turn=turn, raw=p.raw)
                     continue
+                # Every line in this reply was grounded on the page BEFORE open.
+                # Replan dependent input on the next observation, never replay it.
+                if self._navigation_pending and not isinstance(p, Rejected) and p.verb != "release":
+                    if deferred or p.verb not in {"done", "note", "say", "wait"}:
+                        if not deferred:
+                            self.feedback.append(
+                                "Actions after opening the URL were deferred. Check the new screen "
+                                "and continue the remaining task. Do not reopen the same URL."
+                            )
+                            deferred = True
+                        continue
                 if rejected:
                     self.print(f"skipped after a rejected line: {p.raw}")
                     self._log("after_rejected", turn=turn, raw=p.raw)
@@ -1893,6 +1936,13 @@ class Brain:
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment, plan))
+                if (
+                    p.verb == "open"
+                    and self.cfg.app_client
+                    and not (self.cfg.background or self.cfg.private_drive or self.cfg.guide or self.cfg.dry_run)
+                    and p.args["text"].strip().lower().startswith(("https://", "http://"))
+                ):
+                    self._navigation_pending = True
                 if p.verb == "done":
                     done_queued = True
 
@@ -1952,6 +2002,10 @@ class Brain:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
+            if prefix:
+                # A local search only navigates. Even a confident completion
+                # score must not skip the planner's first look at the results.
+                self._navigation_pending = True
         except (asyncio.CancelledError, Exception) as exc:
             if isinstance(exc, Exception):
                 # The dispatcher re-raises its own failures here too; only the
@@ -2394,6 +2448,7 @@ class Brain:
             early = None
             if (
                 self._turn_mutated
+                and not self._navigation_pending  # let the planner inspect the destination first
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
                 and self.cfg.early_done_threshold is not None
@@ -2409,6 +2464,7 @@ class Brain:
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
+            self._navigation_pending = False
             self._turn_actions, self._repeat_blocked = [], []
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
@@ -2563,6 +2619,13 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             await self._settle()
+            if "open" in self._turn_verbs and (why := self._app_check()):
+                self.feedback.append(
+                    f'open "{self._opened}" ran, but {why}. Do not repeat open "{self._opened}": '
+                    'if it is a website or web app, open its https:// URL directly '
+                    '(for example open "https://docs.google.com/spreadsheets" or open "https://x.com"), '
+                    "or click inside the window you need on screen."
+                )
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn

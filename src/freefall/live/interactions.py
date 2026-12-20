@@ -440,6 +440,10 @@ class GeminiInteractionsBackend:
 def create(model: str, config, **kw) -> GeminiInteractionsBackend:
     kw.pop("silence_ms", None)  # automatic duplex turn-taking: no VAD knobs
     kw.pop("speak", None)  # the model always answers by voice
+    if "thinking" not in kw:
+        lvl = getattr(config, "live_thinking_level", "").strip().lower()
+        if lvl in ("minimal", "low", "medium", "high"):
+            kw["thinking"] = lvl
     return GeminiInteractionsBackend(
         model or DEFAULT_MODEL,
         api_key=config.api_key("gemini"),

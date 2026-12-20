@@ -97,6 +97,21 @@ import Testing
         #expect(events.value.map(\.kind) == ["paused", "resumed"])
     }
 
+    @Test func nextAnswerReplacesThePreviousCardAndItsHitArea() async throws {
+        let (s, done, events) = session()
+        let store = try #require(s.overlay?.drawing.store)
+        await run(s, done, ["box 10 10 20 20 @marker keep", #"answer "First""#])
+        let old = try #require(store.items.first { $0.spec.shape == .answer })
+        store.hover = old.id
+        store.cardFrames[old.id] = CGRect(x: 10, y: 10, width: 380, height: 400)
+        await run(s, done, [#"answer "Second""#, #"answer "Latest""#])
+        #expect(done.value.count == 4 && done.value.allSatisfy { $0.1.ok })
+        #expect(store.items.filter { $0.spec.shape == .answer }.map { $0.spec.text } == ["Latest"])
+        #expect(store.items.contains { $0.name == "marker" })
+        #expect(store.hover == nil && store.cardFrames[old.id] == nil)
+        #expect(events.value.isEmpty)
+    }
+
     @Test func escOnceClearsDrawingsAndTheBrainHearsIt() async throws {
         let (s, done, events) = session()
         await run(s, done, ["box 10 10 20 20 @a keep", #"answer "Hi""#])

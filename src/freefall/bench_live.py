@@ -54,6 +54,11 @@ CHUNK_S = 0.04
 CLIENTS = ("headless", "overlay")  # the headless client, and the same client with the app's companion overlay
 
 
+def matches_label(actual: str, expected: str) -> bool:
+    """Spelling J E V aloud can produce JEV or Jev. Require the entire label."""
+    return actual.casefold() == expected.casefold()
+
+
 @dataclass
 class RunResult:
     mode: str
@@ -221,8 +226,9 @@ class Bench:
         if await self.read_label("result-label") != EXPECT_SEARCH:
             raise RuntimeError("calibration failed: FixtureApp did not show the expected search result")
         field = await locate("search-field", in_app_frame=True)
+        search = await locate("search-button", in_app_frame=True)
         second = await locate("result-2", in_app_frame=True)
-        return [f'click {field}\ntype "Jev"\npress enter\n', f'click {second}\ndone "opened the second result"\n']
+        return [f'click {field}\ntype "Jev"\nclick {search}\n', f'click {second}\ndone "opened the second result"\n']
 
     async def start_brain(self) -> None:
         from websockets.asyncio.server import serve
@@ -369,9 +375,9 @@ class Bench:
             while time.monotonic() < deadline:
                 if guard.tripped:
                     raise GuardTripped(guard.tripped)
-                if r.search_done is None and (await self.read_label("result-label")) == EXPECT_SEARCH:
+                if r.search_done is None and matches_label(await self.read_label("result-label"), EXPECT_SEARCH):
                     r.search_done = s.clock.now()
-                if (await self.read_label("opened-label")) == EXPECT_OPEN:
+                if matches_label(await self.read_label("opened-label"), EXPECT_OPEN):
                     r.verified = s.clock.now()
                     r.ok = True
                     break

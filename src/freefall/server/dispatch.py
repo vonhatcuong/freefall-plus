@@ -12,6 +12,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..capture.ring import shows_after
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
@@ -569,7 +570,19 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                # History and logs must never include typed text, URLs or raw client errors.
+                if timing.extra.get("not_confirmed"):
+                    reason = "not confirmed"
+                elif timing.extra.get("verdict") == "deny":
+                    reason = "denied by safety check"
+                else:
+                    code = str(error).partition(":")[0]
+                    known = {
+                        "held", "no element table", "no acknowledgement", "target_changed",
+                        "bad_command", "ax_focus_failed", "permission_denied", "open_failed",
+                    }
+                    reason = code if code in RECOVERY_HINTS or code in known else "execution failed"
+                self.killswitch.trigger(f"{cmd.verb} ({s.cmd_id}): {reason}")
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
@@ -642,6 +655,27 @@ class SessionBrain(Brain):
             ):
                 await self.report(t)
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
+
+    async def _wait_frames(self):
+        if reason := await super()._wait_frames():
+            return reason
+        # A settle timeout alone does not prove we have seen the destination.
+        posted = self._last_dispatch_t
+        if self._navigation_pending and posted is not None:
+            fresh = await self.ring.wait_for(
+                lambda f: self.killswitch.stopped or (
+                    f.seq != self._seq_at_mutation
+                    and shows_after(f, posted, self._last_dispatch_client_t)
+                    and (self.frame_ready is None or self.frame_ready(f))
+                ),
+                5,
+                newest_only=True,
+            )
+            if fresh is None:
+                if self.cfg.background:
+                    return "no fresh frame after searching the app"
+                return "no fresh frame after opening the URL"
+        return None
 
     async def _turn(self, turn):
         result = await super()._turn(turn)

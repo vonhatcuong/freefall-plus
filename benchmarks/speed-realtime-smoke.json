@@ -1,0 +1,131 @@
+{
+ "args": {
+  "runs": 1,
+  "scenario": "all",
+  "label": "realtime-smoke",
+  "seed": 1,
+  "port": 18794,
+  "endpoint": "vad",
+  "stt_ms": 300,
+  "ttft_ms": 1200,
+  "decide_ms": 400,
+  "jitter": 0.15,
+  "exec_ms": 20,
+  "render_ms": 150,
+  "ax_ms": 100,
+  "timeout": 30,
+  "busy_screen": false,
+  "busy_ms": 250,
+  "planner": "codex-stub",
+  "codex_start_ms": 400.0,
+  "replay": false
+ },
+ "machine": "Apple M3 Pro, Darwin 27.2.0, Python 3.13.2",
+ "date": "2026-12-20",
+ "results": {
+  "search": [
+   {
+    "ok": true,
+    "state": "done",
+    "endpoint_ms": 521,
+    "feedback_ms": 793,
+    "pointer_ms": 856,
+    "action_ms": 877,
+    "answer_ms": null,
+    "done_ms": 1833,
+    "acted": [
+     "type #1 \"Jev\"",
+     "press #2"
+    ],
+    "planner_frames": 2,
+    "decider_frames": 2,
+    "model_frames": 4,
+    "planner_turns": 1,
+    "replans_skipped": 0,
+    "run": 1
+   }
+  ],
+  "answer": [
+   {
+    "ok": true,
+    "state": "done",
+    "endpoint_ms": 521,
+    "feedback_ms": 843,
+    "pointer_ms": null,
+    "action_ms": null,
+    "answer_ms": 909,
+    "done_ms": 1354,
+    "acted": [],
+    "planner_frames": 1,
+    "decider_frames": 1,
+    "model_frames": 2,
+    "planner_turns": 1,
+    "replans_skipped": 0,
+    "run": 1
+   }
+  ],
+  "scroll": [
+   {
+    "ok": true,
+    "state": "done",
+    "endpoint_ms": 541,
+    "feedback_ms": 888,
+    "pointer_ms": 888,
+    "action_ms": 909,
+    "answer_ms": null,
+    "done_ms": 925,
+    "acted": [
+     "scroll 436 288 0 360"
+    ],
+    "planner_frames": 0,
+    "decider_frames": 0,
+    "model_frames": 0,
+    "planner_turns": 0,
+    "replans_skipped": 0,
+    "run": 1
+   }
+  ],
+  "find": [
+   {
+    "ok": true,
+    "state": "done",
+    "endpoint_ms": 501,
+    "feedback_ms": 848,
+    "pointer_ms": null,
+    "action_ms": 930,
+    "answer_ms": null,
+    "done_ms": 2834,
+    "acted": [
+     "press cmd+f"
+    ],
+    "planner_frames": 2,
+    "decider_frames": 1,
+    "model_frames": 3,
+    "planner_turns": 1,
+    "replans_skipped": 0,
+    "run": 1
+   }
+  ],
+  "click": [
+   {
+    "ok": true,
+    "state": "done",
+    "endpoint_ms": 501,
+    "feedback_ms": 787,
+    "pointer_ms": 847,
+    "action_ms": 1269,
+    "answer_ms": null,
+    "done_ms": 1824,
+    "acted": [
+     "click 734 144"
+    ],
+    "planner_frames": 2,
+    "decider_frames": 2,
+    "model_frames": 4,
+    "planner_turns": 1,
+    "replans_skipped": 0,
+    "run": 1
+   }
+  ]
+ }
+}

@@ -36,6 +36,9 @@ DEFAULT_AUDIO_SAMPLE_RATE = 16_000
 MAX_VIDEO_FPS = 1.0
 RESUMPTION_HANDLE_TTL_S = 2 * 60 * 60  # 2 hours per Gemini Live API docs
 DEFAULT_RECV_TIMEOUT_S = 60.0
+_RECONNECT_BACKOFFS_S: tuple[float, ...] = (0.3, 1.0, 2.0)
+# Protocol/client errors where reconnecting immediately with the same payload cannot succeed.
+_FATAL_WS_CLOSE_CODES = frozenset({1002, 1003, 1007, 1008, 1009, 1010})
 
 
 def build_ws_url(base_url: str = DEFAULT_BASE_URL) -> str:
@@ -259,6 +262,9 @@ class GeminiLiveSession:
             ssl=ssl_ctx,
             additional_headers={"x-goog-api-key": self._key},
             proxy=ws_proxy(url),
+            ping_interval=30,
+            ping_timeout=30,
+            close_timeout=5,
         )
         self._ws = await self._ws_cm.__aenter__()
         try:
@@ -369,12 +375,37 @@ class GeminiLiveSession:
             try:
                 raw = await ws.recv()
             except ConnectionClosed as exc:
-                if not self._closed and self.state.valid_handle(self._clock()) and await self._rotate():
+                if not self._closed and await self._recover_closed(exc):
                     continue
                 raise self._ws_closed_error(exc) from exc
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
             return msg
+
+    async def _recover_closed(self, exc: ConnectionClosed) -> bool:
+        """Recover from transient WebSocket drops (1006/1011/1001/etc.).
+
+        Tries resuming with the latest resumption handle first; if no handle
+        was issued yet or resume fails, clears the stale handle and reconnects
+        cleanly with short backoff so Live mode stays connected.
+        """
+        close = exc.rcvd or exc.sent
+        code = close.code if close is not None else 1006
+        if code in _FATAL_WS_CLOSE_CODES or (4000 <= code < 5000):
+            return False
+        for attempt, delay in enumerate(_RECONNECT_BACKOFFS_S):
+            if self._closed:
+                return False
+            if delay > 0:
+                await asyncio.sleep(delay)
+            if attempt > 0:
+                # A second retry drops any potentially rejected resumption handle.
+                self.state.resumption_handle = None
+                self.state.resumption_handle_at = None
+                self.state.resumable = False
+            if await self._rotate():
+                return True
+        return False
 
     async def _rotate(self) -> bool:
         """Open a new socket with the resumption handle (no reconnect budget)."""

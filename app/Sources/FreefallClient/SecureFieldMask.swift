@@ -76,6 +76,10 @@ public final class SecureFieldMask: @unchecked Sendable {
     var checkPage: (Int) -> PageCheck = { SecureFieldMask.checkRememberedPage($0) }
     /// Local log lines (the client log, never the brain).
     public var onLog: ((String) -> Void)?
+    /// When false, large or loading web pages (e.g. YouTube, X/Twitter with
+    /// >1500 DOM nodes) keep streaming frames without a multi-second full-DOM
+    /// hold, while actual focused or scanned password fields remain blacked out.
+    public var holdUnverifiedWebPages = true
     private var cappedLogged = Set<pid_t>()
     var now: () -> Double = { ProcessInfo.processInfo.systemUptime }
     var background: (@escaping () -> Void) -> Void = { DispatchQueue.global(qos: .utility).async(execute: $0) }
@@ -101,11 +105,15 @@ public final class SecureFieldMask: @unchecked Sendable {
         case .none: out = []
         case .webArea(let page):
             out = []
-            webPage = page
+            if holdUnverifiedWebPages { webPage = page }
         case .secure(let f): out = [f]
         case .noBounds: return .hold(.noBounds)
-        case .unknown: return .hold(.focusedUnknown)
-        case .hiddenPage: return .hold(.webPageHidden)
+        case .unknown:
+            if holdUnverifiedWebPages { return .hold(.focusedUnknown) }
+            out = []
+        case .hiddenPage:
+            if holdUnverifiedWebPages { return .hold(.webPageHidden) }
+            out = []
         case .noAccess: return .hold(.noAccess)
         }
         let pid: pid_t?

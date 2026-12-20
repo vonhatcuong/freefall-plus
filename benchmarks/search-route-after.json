@@ -1,0 +1,71 @@
+{
+  "provider": "chatgpt:gpt-6.1-terra",
+  "task": "Mở YouTube, tìm nhạc Lofi và phát video thứ hai.",
+  "decider": "local",
+  "simulated_screens": true,
+  "trials": [
+    {
+      "ok": true,
+      "status": "done",
+      "actions_ms": [
+        [
+          "open",
+          51
+        ],
+        [
+          "click",
+          9247
+        ],
+        [
+          "done",
+          13130
+        ]
+      ],
+      "elapsed_ms": 13312,
+      "turns": 3,
+      "error": null
+    },
+    {
+      "ok": true,
+      "status": "done",
+      "actions_ms": [
+        [
+          "open",
+          2
+        ],
+        [
+          "click",
+          6562
+        ],
+        [
+          "done",
+          10712
+        ]
+      ],
+      "elapsed_ms": 10893,
+      "turns": 3,
+      "error": null
+    },
+    {
+      "ok": true,
+      "status": "done",
+      "actions_ms": [
+        [
+          "open",
+          2
+        ],
+        [
+          "click",
+          8770
+        ],
+        [
+          "done",
+          12653
+        ]
+      ],
+      "elapsed_ms": 12834,
+      "turns": 3,
+      "error": null
+    }
+  ]
+}

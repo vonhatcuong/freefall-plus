@@ -186,8 +186,15 @@ class GeminiLiveBackend:
 
 
 def create(model: str, config, **kw) -> GeminiLiveBackend:
+    chosen = model or "gemini-live-1"
+    if "thinking_level" not in kw:
+        lvl = getattr(config, "live_thinking_level", "").strip().lower()
+        # Only pass thinking_level for LOW/MEDIUM/HIGH on models that support it
+        # (omitting it on gemini-4-live is MINIMAL; gemini-3.8-live rejects thinkingLevel).
+        if lvl in ("low", "medium", "high") and "3.8" not in chosen:
+            kw["thinking_level"] = lvl
     return GeminiLiveBackend(
-        model or "gemini-live-1",
+        chosen,
         api_key=config.api_key("gemini"),
         base_url=config.base_url("gemini") or DEFAULT_BASE_URL,
         **kw,

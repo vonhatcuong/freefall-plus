@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
+from ..redact import redact_provider_text
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "freefall_commands"
@@ -125,6 +126,27 @@ INSTALL_HINT = (
     "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path."
 )
 MODEL_NOT_ON_PLAN = re.compile(r"model_not_found|model is not supported|model[^.]{0,80}does not exist", re.I)
+TRANSIENT_AUTH_ERROR = re.compile(r"\b401\b|unauthorized", re.I)
+PREFERRED_PLAN_MODELS = (
+    "gpt-6-luna",
+    "gpt-5.6-luna",
+    "gpt-6-sol",
+    "gpt-6.1-sol",
+    "gpt-6-astra",
+    "gpt-6.1-terra",
+)
+
+
+def pick_plan_model(available: Sequence[str]) -> str | None:
+    """Pick the fastest suitable subscription model from Codex's `model/list`."""
+    clean = [m.strip() for m in available if isinstance(m, str) and m.strip()]
+    if not clean:
+        return None
+    known = set(clean)
+    for preferred in PREFERRED_PLAN_MODELS:
+        if preferred in known:
+            return preferred
+    return clean[0]
 
 
 def codex_error(prefix: str, err: Any, model: str | None) -> str:
@@ -500,7 +522,7 @@ class ProcessTransport(Transport):
     async def _drain_stderr(self) -> None:
         assert self.proc and self.proc.stderr
         while line := await self.proc.stderr.readline():
-            self._err.append(line.decode("utf-8", "replace").rstrip())
+            self._err.append(redact_provider_text(line.decode("utf-8", "replace").rstrip()))
 
     def stderr_tail(self) -> str:
         return " | ".join(list(self._err)[-3:])[-400:]
@@ -564,6 +586,8 @@ class CodexClient:
         self._reader: asyncio.Task | None = None
         self.closed = False
         self.account: dict | None = None
+        self.models: list[str] | None = None
+        self.resolved_default_model: str | None = None
         self.loop = asyncio.get_running_loop()
 
     async def start(self) -> None:
@@ -577,8 +601,33 @@ class CodexClient:
             timeout=30,
         )
         await self.t.send({"method": "initialized"})
-        acct = await self.request("account/read", {}, timeout=30)
+        try:
+            acct = await self.request("account/read", {}, timeout=30)
+        except ProviderError as exc:
+            if not TRANSIENT_AUTH_ERROR.search(str(exc)):
+                raise
+            await asyncio.sleep(0.25)
+            acct = await self.request("account/read", {}, timeout=30)
         self.account = acct.get("account") if isinstance(acct, dict) else None
+
+    async def list_models(self, timeout: float = 3.0) -> list[str]:
+        """Models available to this Codex account via `model/list` (cached)."""
+        if self.models is not None:
+            return list(self.models)
+        try:
+            res = await self.request("model/list", {}, timeout=timeout)
+        except ProviderError:
+            return []
+        raw = res.get("data") if isinstance(res, dict) else res
+        if not isinstance(raw, list):
+            return []
+        found: list[str] = []
+        for item in raw:
+            mid = (item.get("id") or item.get("model")) if isinstance(item, dict) else None
+            if isinstance(mid, str) and mid.strip() and mid.strip() not in found:
+                found.append(mid.strip())
+        self.models = found
+        return list(found)
 
     async def _read_loop(self) -> None:
         try:
@@ -755,15 +804,18 @@ class ChatGPTProvider:
         argv: list[str] | None = None,
         transport_factory: Callable[[list[str], str | None], Transport] | None = None,
         turn_timeout_s: float = 90.0,
+        post_tool_grace_s: float = 0.18,
     ):
-        self.model = "" if model in ("", "default") else model
-        self.name = f"chatgpt:{self.model or 'default'}"
+        self.auto_model = model == "auto"
+        self.model = "" if model in ("", "default", "auto") else model
+        self.name = f"chatgpt:{'auto' if self.auto_model else (self.model or 'default')}"
         self.codex_bin = codex_bin
         self.workdir = workdir
         self.effort = effort
         self._argv = argv
         self._factory = transport_factory
         self.turn_timeout_s = turn_timeout_s
+        self.post_tool_grace_s = post_tool_grace_s
         self.timing = StreamTiming()
 
     def _launch(self) -> list[str]:
@@ -788,7 +840,7 @@ class ChatGPTProvider:
         failure here changes nothing: the first request reports it as before."""
         await self._client()
 
-    def _thread_params(self, instructions: str) -> dict:
+    def _thread_params(self, instructions: str, model_override: str | None = None) -> dict:
         p: dict[str, Any] = {
             "baseInstructions": instructions,
             "sandbox": "read-only",
@@ -800,8 +852,9 @@ class ChatGPTProvider:
         }
         if self.workdir:
             p["cwd"] = self.workdir
-        if self.model:
-            p["model"] = self.model
+        chosen = model_override if model_override is not None else self.model
+        if chosen:
+            p["model"] = chosen
         return p
 
     async def stream(
@@ -815,131 +868,199 @@ class ChatGPTProvider:
         self.timing = StreamTiming()
         client = await self._client()
         instructions, items = build_input(messages, images)
-        started = await client.request("thread/start", self._thread_params(instructions))
-        thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
-        if not thread_id:
-            raise ProviderError("Codex thread/start returned no thread id")
-        queue = client.subscribe(thread_id)
-        turn_id = ""
-        finished = False
-        sent_lines = 0
-        text: list[str] = []
-        # Each tool call runs once: Codex can deliver a call again (the same
-        # callId), also after a retry (an `error` with willRetry), which
-        # continues the reply rather than writing it again. The lines go out
-        # as Deltas at their offset in the reply, so the brain passes on only
-        # what did not already run (brain/stream_guard.py).
-        calls_seen: set[str] = set()
-        attempt = 0
-        attempt_len = 0
-        try:
-            turn_params: dict[str, Any] = {"threadId": thread_id, "input": items}
-            if self.effort:
-                turn_params["effort"] = self.effort
-            turn = await client.request("turn/start", turn_params)
-            turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
-            self.timing.mark_headers()
-            # A deadline per read, never around the yields below: those would
-            # make it cancel the brain's own task. asyncio.timeout, not
-            # wait_for: on Python 3.11, wait_for drops a cancel that lands as
-            # the message arrives, and the brain then waits forever for a
-            # turn it cancelled (an early done during the Codex turn).
-            deadline = asyncio.get_running_loop().time() + self.turn_timeout_s
-            while True:
-                if deadline - asyncio.get_running_loop().time() <= 0:
-                    raise TimeoutError
-                async with asyncio.timeout_at(deadline):
-                    msg = await queue.get()
-                if msg is None:
-                    raise ProviderError(
-                        "the Codex CLI stopped mid-turn"
-                        + (f": {client.t.stderr_tail()}" if client.t.stderr_tail() else "")
-                    )
-                method = msg.get("method")
-                params = msg.get("params") or {}
-                if "id" in msg:  # a request from Codex
-                    if method == "item/tool/call" and params.get("tool") == TOOL_NAME and not params.get("namespace"):
-                        call = str(params.get("callId") or "")
-                        lines = split_lines(params.get("arguments"))
-                        repeat = bool(call) and call in calls_seen
-                        calls_seen.add(call)
-                        if repeat:
-                            lines = []  # already queued: answer again, run nothing
-                        await client.reply(
-                            msg,
-                            {
-                                "success": True,
-                                "contentItems": [
-                                    {
-                                        "type": "inputText",
-                                        "text": f"Freefall received {len(lines)} line(s). Each one goes through its safety "
-                                        "gate; you will see the result in the next screenshot. End your turn now.",
-                                    }
-                                ],
-                            },
-                        )
-                        for line in lines:
-                            self.timing.mark_token()
-                            sent_lines += 1
-                            yield Delta(line + "\n", attempt_len, attempt)
-                            attempt_len += len(line) + 1
+        effective_model = self.model
+        if not effective_model:
+            if self.auto_model and client.resolved_default_model is None:
+                client.resolved_default_model = pick_plan_model(await client.list_models())
+            effective_model = client.resolved_default_model or ""
+
+        retried_plan_model = False
+        while True:
+            try:
+                started = await client.request("thread/start", self._thread_params(instructions, effective_model))
+            except ProviderError as exc:
+                if (
+                    not retried_plan_model
+                    and not self.model
+                    and not effective_model
+                    and MODEL_NOT_ON_PLAN.search(str(exc))
+                ):
+                    fallback = pick_plan_model(await client.list_models(timeout=0.35))
+                    if fallback:
+                        retried_plan_model = True
+                        client.resolved_default_model = fallback
+                        effective_model = fallback
                         continue
-                    await self._deny(client, msg)
-                    raise ProviderError(
-                        f"Codex asked for {method or 'a tool'}, which Freefall does not allow; the step was stopped"
-                    )
-                if method == "item/started":
-                    kind = (params.get("item") or {}).get("type")
-                    tool = (params.get("item") or {}).get("tool")
-                    if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and tool != TOOL_NAME):
+                raise
+
+            thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
+            if not thread_id:
+                raise ProviderError("Codex thread/start returned no thread id")
+            queue = client.subscribe(thread_id)
+            turn_id = ""
+            finished = False
+            sent_lines = 0
+            text: list[str] = []
+            # Each tool call runs once: Codex can deliver a call again (the same
+            # callId), also after a retry (an `error` with willRetry), which
+            # continues the reply rather than writing it again. The lines go out
+            # as Deltas at their offset in the reply, so the brain passes on only
+            # what did not already run (brain/stream_guard.py).
+            calls_seen: set[str] = set()
+            attempt = 0
+            attempt_len = 0
+            post_tool_deadline: float | None = None
+            retry_with_fallback = False
+            try:
+                turn_params: dict[str, Any] = {"threadId": thread_id, "input": items}
+                if self.effort:
+                    turn_params["effort"] = self.effort
+                turn = await client.request("turn/start", turn_params)
+                turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
+                self.timing.mark_headers()
+                # A deadline per read, never around the yields below: those would
+                # make it cancel the brain's own task. asyncio.timeout, not
+                # wait_for: on Python 3.11, wait_for drops a cancel that lands as
+                # the message arrives, and the brain then waits forever for a
+                # turn it cancelled (an early done during the Codex turn).
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + self.turn_timeout_s
+                while True:
+                    now = loop.time()
+                    if deadline - now <= 0:
+                        raise TimeoutError
+                    wait_until = min(deadline, post_tool_deadline) if post_tool_deadline is not None else deadline
+                    try:
+                        if wait_until - now <= 0:
+                            raise TimeoutError
+                        async with asyncio.timeout_at(wait_until):
+                            msg = await queue.get()
+                    except TimeoutError:
+                        if post_tool_deadline is not None and loop.time() < deadline:
+                            # Fast-exit: freefall_commands already delivered this
+                            # turn's commands; skip Codex's redundant second LLM turn.
+                            break
+                        raise
+                    if msg is None:
                         raise ProviderError(
-                            f"Codex started a {kind} step, which Freefall does not allow; the step was stopped"
+                            "the Codex CLI stopped mid-turn"
+                            + (f": {client.t.stderr_tail()}" if client.t.stderr_tail() else "")
                         )
-                elif method == "item/agentMessage/delta":
-                    text.append(str(params.get("delta") or ""))
-                elif method == "thread/tokenUsage/updated":
-                    last = (params.get("tokenUsage") or {}).get("last") or {}
-                    self.timing.input_tokens = last.get("inputTokens", self.timing.input_tokens)
-                    self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
-                elif method == "error" and not params.get("willRetry"):
-                    err = params.get("error") or {}
-                    raise ProviderError(codex_error("Codex error", err, self.model))
-                elif method == "error":
-                    # Codex retries the request but continues the reply: a
-                    # tool call it finished was saved before it ran, so the
-                    # retry does not write those lines again. Only the failed
-                    # attempt's chat text is dropped. The lines already sent
-                    # keep their place (attempt and offset unchanged), so a
-                    # deliberate second "press tab" still runs; a call
-                    # delivered twice is caught by its callId above.
-                    text = []
-                elif method == "turn/completed":
-                    finished = True
-                    t = params.get("turn") or {}
-                    if t.get("status") == "failed":
-                        err = t.get("error") or {}
-                        raise ProviderError(codex_error("Codex turn failed", err, self.model))
-                    break
-            if not sent_lines and "".join(text).strip():
-                # The model wrote its lines as chat text: the parser and the
-                # safety gate decide what they are, as for any text provider.
-                self.timing.mark_token()
-                yield "".join(text).strip() + "\n"
-        except TimeoutError as exc:
-            raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
-        finally:
-            client.unsubscribe(thread_id)
-            if turn_id and not finished and not client.closed:
-                # Stopped (Esc twice, a new utterance, an error): stop Codex too.
-                # Fire and forget, so cancellation is never held up.
-                try:
-                    task = asyncio.ensure_future(
-                        client.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, timeout=5)
-                    )
-                    task.add_done_callback(lambda t: t.cancelled() or t.exception())
-                except RuntimeError:
-                    pass  # the event loop is already shutting down
-            self.timing.mark_done()
+                    method = msg.get("method")
+                    params = msg.get("params") or {}
+                    if "id" in msg:  # a request from Codex
+                        if method == "item/tool/call" and params.get("tool") == TOOL_NAME and not params.get("namespace"):
+                            call = str(params.get("callId") or "")
+                            lines = split_lines(params.get("arguments"))
+                            repeat = bool(call) and call in calls_seen
+                            calls_seen.add(call)
+                            if repeat:
+                                lines = []  # already queued: answer again, run nothing
+                            await client.reply(
+                                msg,
+                                {
+                                    "success": True,
+                                    "contentItems": [
+                                        {
+                                            "type": "inputText",
+                                            "text": f"Freefall received {len(lines)} line(s). Each one goes through its safety "
+                                            "gate; you will see the result in the next screenshot. End your turn now.",
+                                        }
+                                    ],
+                                },
+                            )
+                            for line in lines:
+                                self.timing.mark_token()
+                                sent_lines += 1
+                                yield Delta(line + "\n", attempt_len, attempt)
+                                attempt_len += len(line) + 1
+                            if sent_lines > 0 and self.post_tool_grace_s > 0:
+                                post_tool_deadline = loop.time() + self.post_tool_grace_s
+                            continue
+                        await self._deny(client, msg)
+                        raise ProviderError(
+                            f"Codex asked for {method or 'a tool'}, which Freefall does not allow; the step was stopped"
+                        )
+                    if method == "item/started":
+                        kind = (params.get("item") or {}).get("type")
+                        tool = (params.get("item") or {}).get("tool")
+                        if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and tool != TOOL_NAME):
+                            raise ProviderError(
+                                f"Codex started a {kind} step, which Freefall does not allow; the step was stopped"
+                            )
+                    elif method == "item/agentMessage/delta":
+                        text.append(str(params.get("delta") or ""))
+                    elif method == "thread/tokenUsage/updated":
+                        last = (params.get("tokenUsage") or {}).get("last") or {}
+                        self.timing.input_tokens = last.get("inputTokens", self.timing.input_tokens)
+                        self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
+                    elif method == "error" and not params.get("willRetry"):
+                        err = params.get("error") or {}
+                        err_msg = codex_error("Codex error", err, effective_model or self.model)
+                        if (
+                            not retried_plan_model
+                            and sent_lines == 0
+                            and not self.model
+                            and not effective_model
+                            and MODEL_NOT_ON_PLAN.search(str(err.get("message") or ""))
+                        ):
+                            fallback = pick_plan_model(await client.list_models(timeout=0.35))
+                            if fallback:
+                                finished = True
+                                retried_plan_model = True
+                                client.resolved_default_model = fallback
+                                effective_model = fallback
+                                retry_with_fallback = True
+                                break
+                        raise ProviderError(err_msg)
+                    elif method == "error":
+                        text = []
+                    elif method == "turn/completed":
+                        finished = True
+                        t = params.get("turn") or {}
+                        if t.get("status") == "failed":
+                            err = t.get("error") or {}
+                            err_msg = codex_error("Codex turn failed", err, effective_model or self.model)
+                            if (
+                                not retried_plan_model
+                                and sent_lines == 0
+                                and not self.model
+                                and not effective_model
+                                and MODEL_NOT_ON_PLAN.search(str(err.get("message") or ""))
+                            ):
+                                fallback = pick_plan_model(await client.list_models(timeout=0.35))
+                                if fallback:
+                                    retried_plan_model = True
+                                    client.resolved_default_model = fallback
+                                    effective_model = fallback
+                                    retry_with_fallback = True
+                                    break
+                            raise ProviderError(err_msg)
+                        break
+                if retry_with_fallback:
+                    continue
+                if not sent_lines and "".join(text).strip():
+                    # The model wrote its lines as chat text: the parser and the
+                    # safety gate decide what they are, as for any text provider.
+                    self.timing.mark_token()
+                    yield "".join(text).strip() + "\n"
+                break
+            except TimeoutError as exc:
+                raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
+            finally:
+                client.unsubscribe(thread_id)
+                if turn_id and not finished and not client.closed:
+                    # Stopped (Esc twice, a new utterance, fast-exit, an error): stop Codex too.
+                    # Fire and forget, so cancellation is never held up.
+                    try:
+                        task = asyncio.ensure_future(
+                            client.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, timeout=5)
+                        )
+                        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+                    except RuntimeError:
+                        pass  # the event loop is already shutting down
+                if not retry_with_fallback:
+                    self.timing.mark_done()
 
     @staticmethod
     async def _deny(client: CodexClient, msg: dict) -> None:

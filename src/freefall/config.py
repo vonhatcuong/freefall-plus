@@ -100,6 +100,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "dexter_url",
         "dexter_allow_cleartext",
         "codex_bin",
+        "agy_bin",
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
@@ -123,6 +124,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        "thinking_level",
+        "live_thinking_level",
     }
 )
 
@@ -267,13 +270,19 @@ class Config:
     live_provider: str = "gemini-live:gemini-live-1"
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
+    # Live voice model thinking level: "" / "auto" / "minimal" (fastest default) | "low" | "medium" | "high"
+    live_thinking_level: str = ""
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual
     # install folders, then absolute PATH folders; else an absolute path. Never
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     codex_bin: str = ""
+    agy_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+    # Planner thinking/reasoning level override (Gemini / Gemini CU / OpenAI-compatible):
+    # "" / "auto" = model default, or "off" | "minimal" | "low" | "medium" | "high".
+    thinking_level: str = ""
 
     # Ollama: thinking is off by default so thinking models
     # answer with command lines fast. [ollama] think = true keeps it on for
@@ -612,6 +621,22 @@ def load_config(
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    t_lvl = str(cfg.thinking_level or "").strip().lower()
+    if t_lvl == "auto":
+        t_lvl = ""
+    if t_lvl not in ("", "off", "minimal", "low", "medium", "high"):
+        raise ConfigError(
+            f"thinking_level must be auto, off, minimal, low, medium or high, not {cfg.thinking_level!r}"
+        )
+    cfg.thinking_level = t_lvl
+    lt_lvl = str(cfg.live_thinking_level or "").strip().lower()
+    if lt_lvl == "auto":
+        lt_lvl = ""
+    if lt_lvl not in ("", "minimal", "low", "medium", "high"):
+        raise ConfigError(
+            f"live_thinking_level must be auto, minimal, low, medium or high, not {cfg.live_thinking_level!r}"
+        )
+    cfg.live_thinking_level = lt_lvl
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local

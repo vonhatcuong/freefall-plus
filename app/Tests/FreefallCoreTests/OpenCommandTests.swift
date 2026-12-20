@@ -51,4 +51,27 @@ import Testing
         #expect(resolve("Utilities/Terminal") == nil)  // app names have no slash
         #expect(resolve("~someone") == nil)
     }
+
+    @Test func mapsGoogleDriveShortcutBundlesAndWebServiceNamesToDocsURLs() {
+        #expect(OpenTarget.googleDriveShortcutURL(bundleIdentifier: "com.google.drivefs.shortcuts.sheets")?.absoluteString
+            == "https://docs.google.com/spreadsheets")
+        #expect(OpenTarget.googleDriveShortcutURL(bundleIdentifier: "com.google.drivefs.shortcuts.docs")?.absoluteString
+            == "https://docs.google.com/document")
+        #expect(OpenTarget.googleDriveShortcutURL(bundleIdentifier: "com.google.drivefs.shortcuts.slides")?.absoluteString
+            == "https://docs.google.com/presentation")
+        #expect(OpenTarget.googleDriveShortcutURL(bundleIdentifier: "com.apple.Safari") == nil)
+    }
+
+    @Test func cursorGlideInterpolatesSmoothWaypointsForVisibleMoves() {
+        let short = CursorGlide.points(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 106, y: 105))
+        #expect(short == [CGPoint(x: 106, y: 105)])
+
+        let long = CursorGlide.points(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 600, y: 400))
+        #expect(long.count >= 6 && long.count <= 14)
+        #expect(long.last == CGPoint(x: 600, y: 400))
+        for i in 1..<long.count {
+            #expect(long[i].x > long[i - 1].x)
+            #expect(long[i].y > long[i - 1].y)
+        }
+    }
 }

@@ -1,0 +1,51 @@
+{
+  "provider": "chatgpt:gpt-6.1-terra",
+  "mode": "guide",
+  "input": "Public GET, locally rendered text. No browser control.",
+  "runs": [
+    {
+      "name": "search",
+      "url": "https://openlibrary.org/search.json?q=the+little+prince&limit=3&fields=title,author_name",
+      "task": "Kết quả đầu tiên có tên gì và tác giả là ai? Chỉ đọc đúng trên trang.",
+      "fetch_ms": 1857,
+      "answer": "Kết quả đầu tiên là Le petit prince, tác giả Antoine de Saint-Exupéry.",
+      "status": "done",
+      "planner_ms": 12509,
+      "turns": 1,
+      "os_events": 0
+    },
+    {
+      "name": "translate",
+      "url": "https://www.iana.org/help/example-domains",
+      "task": "Dịch nguyên đoạn văn chính gồm ba câu trên trang này sang tiếng Việt. Không dịch các liên kết.",
+      "fetch_ms": 606,
+      "answer": "Một số tên miền như example.com và example.org được duy trì nhằm phục vụ mục đích tài liệu. Các tên miền này có thể được dùng làm ví dụ minh họa trong tài liệu mà không cần phối hợp trước với chúng tôi. Chúng không được phép đăng ký hoặc chuyển nhượng.",
+      "status": "done",
+      "planner_ms": 6730,
+      "turns": 1,
+      "os_events": 0
+    },
+    {
+      "name": "extract",
+      "url": "https://www.iana.org/help/example-domains",
+      "task": "Tên tài liệu nào ứng với RFC 2606? Trả lời cả số RFC và tên tiếng Anh như trên trang.",
+      "fetch_ms": 119,
+      "answer": "RFC 2606 - Reserved Top Level DNS Names.",
+      "status": "done",
+      "planner_ms": 4925,
+      "turns": 1,
+      "os_events": 0
+    },
+    {
+      "name": "absent",
+      "url": "https://www.iana.org/help/example-domains",
+      "task": "Trang đang hiển thị có giá bán tên miền không? Nếu không thấy thì nói rõ, không đoán.",
+      "fetch_ms": 44,
+      "answer": "Không thấy giá bán tên miền trên trang này. Trang cho biết các tên miền ví dụ không thể đăng ký hoặc chuyển nhượng.",
+      "status": "done",
+      "planner_ms": 4711,
+      "turns": 1,
+      "os_events": 0
+    }
+  ]
+}

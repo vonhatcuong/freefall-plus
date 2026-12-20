@@ -157,6 +157,8 @@ def serve():
                 )
             )
             out({"id": rid, "result": {"account": account, "requiresOpenaiAuth": True}})
+        elif method == "model/list":
+            out({"id": rid, "result": {"data": [{"id": "gpt-6-luna"}, {"id": "gpt-6.1-sol"}]}})
         elif method == "mcpServerStatus/list":
             if MODE == "mcp-status-unsupported":
                 out({"id": rid, "error": {"code": -32601, "message": "unknown method"}})

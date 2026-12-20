@@ -60,4 +60,16 @@ import Testing
             #expect(!s.acceptsTakeover)
         }
     }
+
+    @MainActor @Test func disablingPlanningTakeoverIgnoresPointerDuringThinkingUntilWorking() {
+        var config = SessionConfig()
+        config.mode = .drive
+        config.driveConsent = true
+        config.takeoverDuringPlanning = false
+        let s = ClientSession(config: config)
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Thinking"]))
+        #expect(!s.acceptsTakeover)
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": "Working"]))
+        #expect(s.acceptsTakeover)
+    }
 }

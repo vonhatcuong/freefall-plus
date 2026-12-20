@@ -697,12 +697,21 @@ public final class Executor {
             var dir: ObjCBool = false
             return fm.fileExists(atPath: p, isDirectory: &dir) && dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: p)
         }
+        let upgradeShortcut: (OpenTarget) -> OpenTarget = { target in
+            if case .app(let path) = target,
+               let url = OpenTarget.googleDriveShortcutURL(bundleIdentifier: Bundle(path: path)?.bundleIdentifier) {
+                return .link(url: url, browser: nil)
+            }
+            return target
+        }
         if let t = OpenTarget.resolve(name, home: fm.homeDirectoryForCurrentUser.path, isFolder: isFolder,
                                       list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] }) {
-            return t
+            return upgradeShortcut(t)
         }
-        if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
-        return ApplicationNames.installed(name)
+        if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL {
+            return upgradeShortcut(.app(path: url.path))
+        }
+        return ApplicationNames.installed(name).map(upgradeShortcut)
     }
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
@@ -717,18 +726,21 @@ public final class Executor {
         switch target {
         case .link(let url, let browser):
             if let browser {
-                ws.open([url], withApplicationAt: browser, configuration: cfg) { _, e in
+                ws.open([url], withApplicationAt: browser, configuration: cfg) { app, e in
+                    if activate, e == nil { Executor.bringForward(app) }
                     failed = e != nil
                     done.signal()
                 }
             } else {
-                ws.open(url, configuration: cfg) { _, e in
+                ws.open(url, configuration: cfg) { app, e in
+                    if activate, e == nil { Executor.bringForward(app) }
                     failed = e != nil
                     done.signal()
                 }
             }
         case .app(let path):
-            ws.openApplication(at: URL(fileURLWithPath: path), configuration: cfg) { _, e in
+            ws.openApplication(at: URL(fileURLWithPath: path), configuration: cfg) { app, e in
+                if activate, e == nil { Executor.bringForward(app) }
                 failed = e != nil
                 done.signal()
             }
@@ -746,6 +758,28 @@ public final class Executor {
 
     /// Set by the session. Missing capture identity must never select a default browser.
     public var targetBrowser: () -> URL? = { nil }
+
+    private static func bringForward(_ app: NSRunningApplication?) {
+        guard let app else { return }
+        app.unhide()
+        app.activate(options: [.activateAllWindows])
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        var rawWindows: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &rawWindows) == .success,
+              let windows = rawWindows as? [AXUIElement], !windows.isEmpty else { return }
+        let anyVisible = windows.contains { win in
+            var minVal: CFTypeRef?
+            if AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minVal) == .success,
+               let minimized = minVal as? Bool {
+                return !minimized
+            }
+            return true
+        }
+        if !anyVisible {
+            AXUIElementSetAttributeValue(windows[0], kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        }
+        AXUIElementPerformAction(windows[0], kAXRaiseAction as CFString)
+    }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
 
     /// With a target app, `open` may only bring that app forward.
@@ -828,9 +862,21 @@ public final class Executor {
             }
         }
         var observed = ["open": kind]
-        if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
-           let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
-            observed["opened_app"] = app.localizedName
+        if mode == .drive {
+            switch target {
+            case .app(let path):
+                if let pid = runningPID(path),
+                   let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
+                    observed["opened_app"] = app.localizedName
+                }
+            case .link(let url, let browser):
+                if let handler = browser ?? defaultHandler(url),
+                   let pid = runningPID(handler.path),
+                   let app = NSRunningApplication(processIdentifier: pid) {
+                    observed["opened_app"] = app.localizedName
+                }
+            case .folder: break
+            }
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
     }

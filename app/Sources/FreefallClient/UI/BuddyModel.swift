@@ -26,25 +26,27 @@ public final class BuddyModel: ObservableObject {
     }
 
     public struct Bubble: Equatable {
-        public enum Style: Equatable { case transcript, say }
+        public enum Style: Equatable { case transcript, say, streaming }
         public var text: String
         public var style: Style
         public var start: Double
+        public var floor: Int = 0
         /// Characters visible at `time` (type-on 22 ms per char, capped 0.9 s).
+        /// Streaming replies show every arrived character at once without rewinding.
         public func visible(at time: Double) -> Int {
             guard style == .say else { return text.count }
             let per = min(0.022, 0.9 / Double(max(1, text.count)))
-            return min(text.count, max(0, Int((time - start) / per)))
+            return min(text.count, max(floor, max(0, Int((time - start) / per))))
         }
         public func expired(at time: Double) -> Bool {
             guard style == .say else { return false }
-            let typed = min(0.9, 0.022 * Double(text.count))
+            let typed = floor >= text.count ? 0 : min(0.9, 0.022 * Double(text.count))
             let words = Double(text.split(separator: " ").count)
             return time > start + typed + 3 + 0.04 * words + Theme.Duration.slow
         }
         public func opacity(at time: Double) -> Double {
             guard style == .say else { return 1 }
-            let typed = min(0.9, 0.022 * Double(text.count))
+            let typed = floor >= text.count ? 0 : min(0.9, 0.022 * Double(text.count))
             let words = Double(text.split(separator: " ").count)
             let fadeStart = start + typed + 3 + 0.04 * words
             return time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
@@ -98,6 +100,14 @@ public final class BuddyModel: ObservableObject {
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
     @Published public var visible = true
+    /// When true, the companion cursor stays completely hidden while the user
+    /// has control (idle, listening, paused, done, error) and appears only
+    /// while Freefall actively holds control (thinking, working, confirming,
+    /// flying to a target, tracing ink, or pointing).
+    @Published public var onlyWhenControlling = false
+    /// When the stationary floating Control Bar shows replies in its own pop-up
+    /// card, hide the cursor-chasing bubble so replies never jitter with the mouse.
+    @Published public var suppressBubble = false
     @Published public private(set) var burstStart: Double?
     @Published public private(set) var ripple: (point: CGPoint, time: Double)? {
         didSet {}
@@ -124,6 +134,19 @@ public final class BuddyModel: ObservableObject {
     }
 
     public static var now: Double { CACurrentMediaTime() }
+
+    public func shouldShowBuddy(at time: Double = BuddyModel.now) -> Bool {
+        guard visible else { return false }
+        if !onlyWhenControlling { return true }
+        if confirm != nil || flight != nil || tracePath != nil { return true }
+        if let hold = holdUntil, time < hold { return true }
+        switch state {
+        case .thinking, .working, .waiting:
+            return true
+        case .idle, .listening, .paused, .error, .done:
+            return false
+        }
+    }
 
     // MARK: - Commands from the session
 
@@ -155,7 +178,20 @@ public final class BuddyModel: ObservableObject {
     /// A few plain words on the pill: 40 characters at most, never cut mid-word.
     public func showError(_ text: String) { set(state: .error, text: CompanionNotice.fit(text)) }
 
-    public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
+    public func say(_ text: String) {
+        let now = Self.now
+        let kept = (bubble.flatMap { text.hasPrefix($0.text) ? $0.visible(at: now) : nil }) ?? 0
+        bubble = Bubble(text: text, style: .say, start: now, floor: kept)
+    }
+
+    /// Cumulative streaming reply (`live.transcript` with `role == "agent"`):
+    /// renders every arrived token immediately with zero rewind; stays visible
+    /// while `final == false`, then starts its normal fade timer on `final == true`.
+    public func streamSay(_ text: String, final: Bool) {
+        let now = Self.now
+        bubble = Bubble(text: text, style: final ? .say : .streaming, start: now, floor: text.count)
+    }
+
     public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
 
     /// Who answered the confirmation pill; logged with every approval.
@@ -357,13 +393,18 @@ public final class BuddyModel: ObservableObject {
                 if flightRipples { clickRipple(at: f.end) }
             }
         } else if followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
-            // Critically-damped-ish spring toward pointer + rest offset.
             let target = CGPoint(x: pointer.x + Theme.Buddy.restOffset.width, y: pointer.y + Theme.Buddy.restOffset.height)
-            let k = 120.0, damp = 2 * sqrt(k) * 0.72
-            let ax = k * (target.x - p.tip.x) - damp * velocity.x
-            let ay = k * (target.y - p.tip.y) - damp * velocity.y
-            velocity = CGPoint(x: velocity.x + ax * dt, y: velocity.y + ay * dt)
-            p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
+            if !shouldShowBuddy(at: t) {
+                velocity = .zero
+                p.tip = target
+            } else {
+                // Critically-damped-ish spring toward pointer + rest offset.
+                let k = 120.0, damp = 2 * sqrt(k) * 0.72
+                let ax = k * (target.x - p.tip.x) - damp * velocity.x
+                let ay = k * (target.y - p.tip.y) - damp * velocity.y
+                velocity = CGPoint(x: velocity.x + ax * dt, y: velocity.y + ay * dt)
+                p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
+            }
             p.trail = []
         }
         // landing callbacks

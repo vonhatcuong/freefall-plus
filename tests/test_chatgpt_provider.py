@@ -56,8 +56,13 @@ def codex(tmp_path, monkeypatch):
     exe.parent.mkdir()
     settings = tmp_path / "stub-settings.json"
     log = tmp_path / "codex.jsonl"
+    interp = (
+        sys._base_executable
+        if " " in sys.executable and " " not in getattr(sys, "_base_executable", " ")
+        else sys.executable
+    )
     exe.write_text(
-        f"#!{sys.executable}\nimport json, os, runpy\n"
+        f"#!{interp}\nimport json, os, runpy\n"
         f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
         f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n",
         encoding="utf-8",
@@ -885,3 +890,204 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+
+# ------------------------------------ plan model discovery, 401 retry & fast-exit
+def test_pick_plan_model_prefers_fast_subscription_models():
+    assert chatgpt.pick_plan_model(["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna"]) == "gpt-6-luna"
+    assert chatgpt.pick_plan_model(["gpt-6.1-terra", "gpt-6-sol"]) == "gpt-6-sol"
+    assert chatgpt.pick_plan_model(["custom-plan-model"]) == "custom-plan-model"
+    assert chatgpt.pick_plan_model([]) is None
+
+
+def test_auto_model_discovers_plan_models_via_model_list():
+    async def peer_loop(t: MemoryTransport):
+        while True:
+            msg = await t.to_codex.get()
+            m, rid = msg.get("method"), msg.get("id")
+            if m == "initialize":
+                await t.from_codex.put({"id": rid, "result": {}})
+            elif m == "account/read":
+                await t.from_codex.put({"id": rid, "result": {"account": {"type": "chatgpt", "planType": "plus"}}})
+            elif m == "mcpServerStatus/list":
+                await t.from_codex.put({"id": rid, "result": {"data": [], "nextCursor": None}})
+            elif m == "model/list":
+                await t.from_codex.put(
+                    {
+                        "id": rid,
+                        "result": {
+                            "data": [
+                                {"id": "gpt-6.1-terra"},
+                                {"id": "gpt-6.1-sol"},
+                                {"id": "gpt-6-luna"},
+                            ]
+                        },
+                    }
+                )
+            elif m == "thread/start":
+                await t.from_codex.put({"id": rid, "result": {"thread": {"id": "T"}}})
+            elif m == "turn/start":
+                await t.from_codex.put({"id": rid, "result": {"turn": {"id": "U", "status": "inProgress"}}})
+                await t.from_codex.put(
+                    {
+                        "id": 7,
+                        **note("item/tool/call", callId="c1", tool="freefall_commands", arguments={"lines": ['done "ok"']}),
+                    }
+                )
+                await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+    async def go():
+        t = MemoryTransport()
+        peer = asyncio.create_task(peer_loop(t))
+        p = chatgpt.ChatGPTProvider("auto", argv=["codex", "app-server"], transport_factory=lambda a, c: t)
+        try:
+            chunks = [c async for c in p.stream(MSGS)]
+            return chunks, t.sent
+        finally:
+            peer.cancel()
+            await chatgpt.close_all()
+
+    chunks, sent = asyncio.run(go())
+    assert chunks == ['done "ok"\n']
+    thread_starts = [m["params"] for m in sent if m.get("method") == "thread/start"]
+    assert len(thread_starts) == 1 and thread_starts[0].get("model") == "gpt-6-luna"
+
+
+def test_default_model_recovers_via_model_list_when_codex_config_model_is_unsupported():
+    """When ~/.codex/config.toml sets an API-only model (like gpt-6.3-astra),
+    chatgpt:default catches the unsupported-model error, queries model/list,
+    and retries once with a supported subscription model."""
+
+    async def peer_loop(t: MemoryTransport):
+        thread_models: list[str | None] = []
+        while True:
+            msg = await t.to_codex.get()
+            m, rid = msg.get("method"), msg.get("id")
+            if m == "initialize":
+                await t.from_codex.put({"id": rid, "result": {}})
+            elif m == "account/read":
+                await t.from_codex.put({"id": rid, "result": {"account": {"type": "chatgpt", "planType": "plus"}}})
+            elif m == "mcpServerStatus/list":
+                await t.from_codex.put({"id": rid, "result": {"data": [], "nextCursor": None}})
+            elif m == "model/list":
+                await t.from_codex.put({"id": rid, "result": {"data": [{"id": "gpt-6.1-sol"}, {"id": "gpt-6-luna"}]}})
+            elif m == "thread/start":
+                chosen = (msg.get("params") or {}).get("model")
+                thread_models.append(chosen)
+                tid = f"T{len(thread_models)}"
+                await t.from_codex.put({"id": rid, "result": {"thread": {"id": tid}}})
+            elif m == "turn/start":
+                tid = (msg.get("params") or {}).get("threadId")
+                await t.from_codex.put({"id": rid, "result": {"turn": {"id": "U", "status": "inProgress"}}})
+                if thread_models[-1] is None:
+                    await t.from_codex.put(
+                        {"method": "error", "params": {"threadId": tid, "turnId": "U", "error": {"message": PLAN_MODEL_ERROR}, "willRetry": False}}
+                    )
+                else:
+                    await t.from_codex.put(
+                        {
+                            "id": 8,
+                            "method": "item/tool/call",
+                            "params": {"threadId": tid, "turnId": "U", "callId": "c2", "tool": "freefall_commands", "arguments": {"lines": ['open "Safari"']}},
+                        }
+                    )
+                    await t.from_codex.put({"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": "U", "status": "completed"}}})
+            elif m == "turn/interrupt":
+                await t.from_codex.put({"id": rid, "result": {}})
+
+    async def go():
+        t = MemoryTransport()
+        peer = asyncio.create_task(peer_loop(t))
+        p = chatgpt.ChatGPTProvider("default", argv=["codex", "app-server"], transport_factory=lambda a, c: t)
+        try:
+            chunks = [c async for c in p.stream(MSGS)]
+            return chunks, t.sent
+        finally:
+            peer.cancel()
+            await chatgpt.close_all()
+
+    chunks, sent = asyncio.run(go())
+    assert chunks == ['open "Safari"\n']
+    starts = [(m.get("params") or {}).get("model") for m in sent if m.get("method") == "thread/start"]
+    assert starts == [None, "gpt-6-luna"]
+
+
+def test_account_read_retries_once_on_transient_401():
+    attempts = 0
+
+    async def peer_loop(t: MemoryTransport):
+        nonlocal attempts
+        while True:
+            msg = await t.to_codex.get()
+            m, rid = msg.get("method"), msg.get("id")
+            if m == "initialize":
+                await t.from_codex.put({"id": rid, "result": {}})
+            elif m == "account/read":
+                attempts += 1
+                if attempts == 1:
+                    await t.from_codex.put(
+                        {"id": rid, "error": {"code": -32000, "message": "workspace routing discovery unauthorized (401)"}}
+                    )
+                else:
+                    await t.from_codex.put({"id": rid, "result": {"account": {"type": "chatgpt", "planType": "plus"}}})
+            elif m == "mcpServerStatus/list":
+                await t.from_codex.put({"id": rid, "result": {"data": [], "nextCursor": None}})
+
+    async def go():
+        t = MemoryTransport()
+        peer = asyncio.create_task(peer_loop(t))
+        p = chatgpt.ChatGPTProvider("", argv=["codex", "app-server"], transport_factory=lambda a, c: t)
+        try:
+            await p.warm()
+        finally:
+            peer.cancel()
+            await chatgpt.close_all()
+
+    asyncio.run(go())
+    assert attempts == 2
+
+
+def test_post_tool_fast_exit_does_not_wait_for_slow_second_llm_turn():
+    """Once freefall_commands delivers commands, stream() exits promptly after a
+    short grace window even if Codex starts a slow post-tool LLM turn, and sends
+    turn/interrupt cleanly."""
+    import time
+
+    async def turn(t):
+        await t.from_codex.put(
+            {
+                "id": 7,
+                **note("item/tool/call", callId="c", tool="freefall_commands", arguments={"lines": ["press cmd+t"]}),
+            }
+        )
+        # Simulate real Codex taking seconds for a redundant second LLM turn (never puts turn/completed)
+
+    async def consume(p):
+        p.turn_timeout_s = 1.0
+        t0 = time.monotonic()
+        chunks = [c async for c in p.stream(MSGS)]
+        elapsed = time.monotonic() - t0
+        await asyncio.sleep(0.03)
+        return chunks, elapsed
+
+    (chunks, elapsed), t = run_memory(turn, consume)
+    assert chunks == ["press cmd+t\n"]
+    assert elapsed < 0.45
+    assert any(m.get("method") == "turn/interrupt" for m in t.sent)
+
+
+def test_codex_stderr_is_scrubbed_before_keeping_the_tail(monkeypatch):
+    from freefall.providers.chatgpt import ProcessTransport
+
+    async def run():
+        monkeypatch.setenv("OPENAI_API_KEY", "placeholder-for-redaction")
+        transport = ProcessTransport(["codex"], env={})
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"Error: placeholder-for-redaction\n")
+        reader.feed_eof()
+        transport.proc = SimpleNamespace(stderr=reader)
+        await transport._drain_stderr()
+        assert "placeholder-for-redaction" not in transport.stderr_tail()
+        assert "[redacted]" in transport.stderr_tail()
+
+    asyncio.run(run())

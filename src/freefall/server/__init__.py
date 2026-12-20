@@ -285,10 +285,32 @@ def ws_logger() -> logging.Logger:
     return log
 
 
+async def _warm_provider(cfg) -> None:
+    try:
+        from ..providers import get_provider
+
+        p = get_provider(cfg.provider, cfg)
+        warm = getattr(p, "warm", None)
+        if callable(warm):
+            await warm()
+    except Exception:
+        pass
+
+
 async def serve(host, port, cfg):
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    warm_task = asyncio.create_task(_warm_provider(cfg))
+    async with listen(
+        hub.websocket,
+        host,
+        port,
+        max_size=8 << 20,
+        origins=[None],
+        ping_interval=30,
+        ping_timeout=60,
+        logger=ws_logger(),
+    ):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:
@@ -297,5 +319,6 @@ async def serve(host, port, cfg):
             try:
                 await asyncio.Future()
             finally:
+                warm_task.cancel()
                 # Before the control server closes: it would wait for them.
                 await hub.cancel_control()

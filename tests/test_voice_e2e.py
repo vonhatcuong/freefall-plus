@@ -67,9 +67,25 @@ def test_silence_is_not_speech_but_a_cough_and_a_word_are():
 
 
 def test_noise_tags_are_not_a_request():
-    for text in ("[BLANK_AUDIO]", " [ Silence ] ", "(coughing)", "[gunshot]", "*cough*", "♪ ♪", "...", "", None):
+    for text in (
+        "[BLANK_AUDIO]",
+        " [ Silence ] ",
+        "(coughing)",
+        "[gunshot]",
+        "*cough*",
+        "♪ ♪",
+        "...",
+        "",
+        None,
+        "00:00",
+        "00:01",
+        "0:00:03",
+        "00:00 - 00:08",
+        "00:00 - 00:08 nhà anh ta ở đâu",
+    ):
         assert clean_transcript(text) == "", text
     assert clean_transcript(" Open the notes. [BLANK_AUDIO]") == "Open the notes."
+    assert clean_transcript("đặt báo thức 7:30") == "đặt báo thức 7:30"
     assert clean_transcript("افتح الملاحظات") == "افتح الملاحظات"
 
 

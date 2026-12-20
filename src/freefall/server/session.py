@@ -273,7 +273,7 @@ class Session:
         self.modes = {"dry-run"}
         self.consent = False
         self._publish_lock = asyncio.Lock()
-        self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
+        self._published_tasks: dict[int, tuple[str, bool, bool, bool]] = {}
         self._last_note_id = 0
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
@@ -928,8 +928,7 @@ class Session:
         )
 
     def describe_mcp(self, t):
-        """`describe` plus `outcome`, for MCP clients only (the app's
-        task.updated schema stays as it is): how a finished task ended.
+        """`describe` plus `outcome`, for MCP and Live clients: how a finished task ended.
         "needs_input" when its last run ended on a question to the user (a
         say line, public #1164): the caller should bring the question back,
         not read the task as done. "completed", "stopped", and None while it
@@ -955,12 +954,14 @@ class Session:
                     self._published_tasks.pop(key, None)
                 self._last_note_id = note_id
             for t in self.tasks.list():
-                version = (t.status, t.id in self.stopped, t.id in self.user_tasks)
+                version = (t.status, t.id in self.stopped, t.id in self.user_tasks, t.id in self.asked)
                 routine = t.id == completed and candidate is not None
                 if not routine and self._published_tasks.get(t.id) == version:
                     continue
                 data = self.describe(t)
-                if routine and data["state"] == "done":
+                if data["state"] == "done" and t.id in self.asked:
+                    data["needs_input"] = True
+                elif routine and data["state"] == "done":
                     # Always sent, even when "done" already went out without it.
                     data["routine"] = candidate.payload()
                 await self.emit("task.updated", **data)
@@ -1009,7 +1010,7 @@ class Session:
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
-            frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
+            frame_ready=self.frame_ready,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -1093,7 +1094,7 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, extra_hints=None):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
@@ -1130,9 +1131,20 @@ class Session:
         self.mode = mode or self.mode
         try:
             b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
+            # Never derive local input from a delegate, replay, or a selected
+            # provider override. A previous task alone need not disable routing.
+            b.cfg.direct_request = bool(
+                user and not routine and key is None and provider is None
+                and not extra_hints and not self.memory
+                and (not self.target_app or (self.private_capture and self.mode == "background"))
+            )
         except Exception:
             self.mode = previous
             raise
+        for hint in extra_hints or ():
+            if isinstance(hint, str) and hint.strip():
+                b.hints.append(hint)
+                b.private_hints.append(hint)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -1180,6 +1192,10 @@ class Session:
         if self.frames_held is not None:
             return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
         return "held: waiting for a fresh frame after the app resumed sending the screen"
+
+    def frame_ready(self, frame):
+        """Only use screens observed after the last hold and Stop."""
+        return self.frame_hold(frame) is None and (self.fresh_after is None or frame.t > self.fresh_after)
 
     async def fresh(self, *, allow_held=False):
         while True:
@@ -1500,7 +1516,15 @@ class Session:
                 ax = self.ax_query if "ax.query" in self.capabilities else None
                 decider = get_decider(cfg.decider, cfg)
                 elements = self.elements if self.target_app and not self.local else None
-                resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
+                resolver = Resolver(
+                    ax,
+                    grounder,
+                    self.ring.newest,
+                    chooser=decider,
+                    elements=elements,
+                    ring=self.ring,
+                    frame_ready=self.frame_ready,
+                )
                 agent = LiveAgent(self, backend, resolver, decider, speak=speak)
                 await agent.start()
                 break

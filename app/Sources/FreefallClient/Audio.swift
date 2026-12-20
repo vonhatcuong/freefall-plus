@@ -1,6 +1,8 @@
 import AudioToolbox
 import AVFoundation
 import Combine
+import CoreAudio
+import CoreMedia
 import Foundation
 
 /// Converts any PCM buffer to 24 kHz mono 16-bit little-endian samples.
@@ -94,6 +96,70 @@ public enum AudioLevel {
         let db = 20 * log10(r)
         return min(1, max(0, (db + 50) / 50))
     }
+
+    /// RMS level in 0...1 directly from little-endian PCM16 chunk data.
+    public static func level(pcm16Data data: Data) -> Double {
+        let count = data.count / 2
+        guard count > 0 else { return 0 }
+        var sum = 0.0
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            for i in 0..<count {
+                let lo = UInt16(bytes[i * 2])
+                let hi = UInt16(bytes[i * 2 + 1]) << 8
+                let sample = Int16(bitPattern: lo | hi)
+                let f = Double(sample) / 32768.0
+                sum += f * f
+            }
+        }
+        let r = (sum / Double(count)).squareRoot()
+        guard r > 0 else { return 0 }
+        let db = 20 * log10(r)
+        return min(1, max(0, (db + 50) / 50))
+    }
+}
+
+/// Conservative local barge-in detector for Live playback. It intentionally
+/// uses the already-normalized mic and speaker levels, requires two adjacent
+/// microphone callbacks, and demands a margin above the speaker level. This is not
+/// acoustic echo cancellation: when the user is too close to the speaker's
+/// level, it stays silent and lets the server's VAD decide.
+public struct LocalBargeInDetector: Sendable {
+    public var threshold: Double = 0.58
+    public var speakerMargin: Double = 0.22
+    public var requiredChunks: Int = 2
+    public var cooldown: TimeInterval = 0.45
+    private var consecutive = 0
+    private var lastOnset: TimeInterval = -.infinity
+    private var lastSample: TimeInterval = -.infinity
+
+    public init() {}
+
+    public mutating func update(micLevel: Double, speakerLevel: Double, now: TimeInterval,
+                                speakerActive: Bool) -> Bool {
+        if now - lastSample > 0.15 { consecutive = 0 }
+        lastSample = now
+        guard speakerActive,
+              micLevel.isFinite, speakerLevel.isFinite,
+              micLevel >= threshold,
+              micLevel >= speakerLevel + speakerMargin else {
+            consecutive = 0
+            return false
+        }
+        consecutive += 1
+        guard consecutive >= max(1, requiredChunks), now - lastOnset >= cooldown else { return false }
+        consecutive = 0
+        lastOnset = now
+        return true
+    }
+
+    /// Clear the current onset run. Pass `now` after a local flush to retain
+    /// the cooldown and avoid immediately flushing again on the same echo.
+    public mutating func reset(now: TimeInterval? = nil) {
+        consecutive = 0
+        if let now { lastOnset = max(lastOnset, now) }
+        else { lastOnset = -.infinity }
+    }
 }
 
 /// Request access without opening an audio stream.
@@ -150,6 +216,9 @@ public final class MicStreamer: MicrophoneStreaming {
     let engine = AVAudioEngine()
     var converter: PCMConverter?
     var chunker = PCMChunker()
+    private var captureSession: AVCaptureSession?
+    private var captureDelegate: CaptureDelegate?
+    private let captureQueue = DispatchQueue(label: "ai.freefall.mic.capture")
     public var onChunk: ((Data) -> Void)?
     public var onLevel: ((Double) -> Void)?
     public private(set) var running = false
@@ -162,12 +231,34 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public func start() throws {
         guard !running else { return }
-        let input = engine.inputNode
-        if var id = deviceID, let unit = input.audioUnit {
-            // A device that vanished since Settings listed it: keep the default.
-            _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                     &id, UInt32(MemoryLayout<UInt32>.size))
+        // When an explicit input device is selected (e.g., Built-in Mic while a
+        // 16 kHz Bluetooth HFP device is system default), AVAudioEngine throws
+        // CoreAudio -10868 (kAudioUnitErr_FormatNotSupported). AVCaptureSession
+        // binds directly to the chosen device UID and resamples cleanly to 24 kHz.
+        if let id = deviceID, let uid = Self.deviceUID(for: id) {
+            do {
+                try startCaptureSession(deviceUID: uid)
+                running = true
+                return
+            } catch {
+                // Fall back to system default capture/engine if the saved device vanished.
+            }
         }
+        do {
+            try startAudioEngine()
+            running = true
+        } catch let engineError {
+            do {
+                try startCaptureSession(deviceUID: nil)
+                running = true
+            } catch {
+                throw engineError
+            }
+        }
+    }
+
+    private func startAudioEngine() throws {
+        let input = engine.inputNode
         let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
         converter = PCMConverter(from: fmt)
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
@@ -179,7 +270,66 @@ public final class MicStreamer: MicrophoneStreaming {
             input.removeTap(onBus: 0)
             throw error
         }
-        running = true
+    }
+
+    private func startCaptureSession(deviceUID: String?) throws {
+        let device: AVCaptureDevice?
+        if let uid = deviceUID {
+            device = AVCaptureDevice(uniqueID: uid) ?? AVCaptureDevice.default(for: .audio)
+        } else {
+            device = AVCaptureDevice.default(for: .audio)
+        }
+        guard let device else {
+            throw NSError(domain: "Freefall.MicStreamer", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "No microphone device available"])
+        }
+        let session = AVCaptureSession()
+        let input = try AVCaptureDeviceInput(device: device)
+        guard session.canAddInput(input) else {
+            throw NSError(domain: "Freefall.MicStreamer", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "Cannot attach microphone input"])
+        }
+        session.addInput(input)
+        let output = AVCaptureAudioDataOutput()
+        output.audioSettings = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 24_000,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ]
+        let delegate = CaptureDelegate { [weak self] samples in
+            self?.emitSamples(samples)
+        }
+        output.setSampleBufferDelegate(delegate, queue: captureQueue)
+        guard session.canAddOutput(output) else {
+            throw NSError(domain: "Freefall.MicStreamer", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "Cannot attach microphone output"])
+        }
+        session.addOutput(output)
+        session.startRunning()
+        guard session.isRunning else {
+            session.stopRunning()
+            throw NSError(domain: "Freefall.MicStreamer", code: 4,
+                          userInfo: [NSLocalizedDescriptionKey: "Microphone capture session did not start"])
+        }
+        captureSession = session
+        captureDelegate = delegate
+    }
+
+    private static func deviceUID(for id: UInt32) -> String? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceUID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(AudioDeviceID(id), &addr, 0, nil, &size, &value) == noErr,
+              let v = value else { return nil }
+        return v.takeRetainedValue() as String
     }
 
     /// The format the microphone tap is installed with: the input hardware's
@@ -194,8 +344,14 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public func stop() {
         guard running else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        if let session = captureSession {
+            session.stopRunning()
+            captureSession = nil
+            captureDelegate = nil
+        } else {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
         running = false
         if let tail = chunker.flush() { onChunk?(tail) }
     }
@@ -204,8 +360,36 @@ public final class MicStreamer: MicrophoneStreaming {
     public func handle(_ buf: AVAudioPCMBuffer) {
         if converter == nil { converter = PCMConverter(from: buf.format) }
         guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
+        emitSamples(samples)
+    }
+
+    private func emitSamples(_ samples: [Int16]) {
+        guard !samples.isEmpty else { return }
         onLevel?(AudioLevel.level(samples))
         for c in chunker.push(samples) { onChunk?(c) }
+    }
+
+    private final class CaptureDelegate: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+        let onSamples: ([Int16]) -> Void
+        init(_ onSamples: @escaping ([Int16]) -> Void) { self.onSamples = onSamples }
+
+        func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
+                           from connection: AVCaptureConnection) {
+            guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+            var length = 0
+            var pointer: UnsafeMutablePointer<Int8>?
+            let status = CMBlockBufferGetDataPointer(
+                block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length, dataPointerOut: &pointer
+            )
+            guard status == noErr, let pointer, length >= 2 else { return }
+            let count = length / 2
+            let raw = UnsafeRawPointer(pointer)
+            var samples = [Int16](repeating: 0, count: count)
+            samples.withUnsafeMutableBytes { dst in
+                dst.copyMemory(from: UnsafeRawBufferPointer(start: raw, count: count * 2))
+            }
+            onSamples(samples)
+        }
     }
 }
 

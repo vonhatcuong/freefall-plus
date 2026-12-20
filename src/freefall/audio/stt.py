@@ -56,6 +56,7 @@ LANGUAGES = {
     "pl": "Polish",
     "tr": "Turkish",
     "uk": "Ukrainian",
+    "vi": "Vietnamese",
 }
 _CODE = re.compile(r"^[a-z]{2,3}$")
 
@@ -161,7 +162,11 @@ class OpenAITranscription:
 
 
 class GeminiTranscription:
-    _PROMPT = "Transcribe this audio verbatim. Return only the spoken words, or an empty string if there is no speech."
+    _PROMPT = (
+        "Transcribe only clear foreground spoken words verbatim. "
+        "Never output timestamps (such as 00:00). "
+        "Return an empty string if there is only silence, clicks, breathing, or faint background noise."
+    )
 
     def __init__(self, model: str, api_key: str | None, base_url: str, language: str = ""):
         self.model = (model or "gemini-3.5-flash-lite").removeprefix("models/")
@@ -185,6 +190,9 @@ class GeminiTranscription:
         if self.key_missing:
             raise MissingSTTKey(self.name)
         audio_b64 = base64.b64encode(pcm_to_wav(pcm, rate)).decode("ascii")
+        gen_cfg: dict[str, object] = {"temperature": 0.0, "maxOutputTokens": 256}
+        if "transcribe" not in self.model and self.model.startswith(("gemini-3", "gemini-4")):
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
         payload = {
             "contents": [
                 {
@@ -195,7 +203,7 @@ class GeminiTranscription:
                     ],
                 }
             ],
-            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 256},
+            "generationConfig": gen_cfg,
         }
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(

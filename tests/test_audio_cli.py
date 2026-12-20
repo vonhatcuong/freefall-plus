@@ -421,3 +421,30 @@ def test_deepseek_stt_refuses_audio_over_its_cap_before_sending(monkeypatch):
 
     asyncio.run(run())
     assert len(seen) == 1, "the long one never left the Mac"
+
+
+def test_vietnamese_language_is_supported_in_stt():
+    from freefall.audio import stt as stt_mod
+
+    assert stt_mod.normalize_language("vi") == "vi"
+    assert stt_mod.normalize_language("vi-VN") == "vi"
+    assert stt_mod.language_name("vi") == "Vietnamese"
+
+
+def test_serve_notes_uses_gemini_stt_for_chatgpt_plan_when_gemini_key_is_present(monkeypatch):
+    from freefall.cli import serve_notes
+    from freefall.config import Config
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+
+    cfg = Config(provider="chatgpt:auto", decider="local")
+    notes = serve_notes(cfg)
+    assert cfg.stt == "gemini:gemini-3.5-flash-lite"
+    assert any("gemini:gemini-3.5-flash-lite" in n for n in notes)
+
+    # Also when Gemini itself is the planner and OPENAI_API_KEY is absent:
+    gcfg = Config(provider="gemini:gemini-3.5-flash-lite", decider="local")
+    gnotes = serve_notes(gcfg)
+    assert gcfg.stt == "gemini:gemini-3.5-flash-lite"
+    assert any("gemini:gemini-3.5-flash-lite" in n for n in gnotes)

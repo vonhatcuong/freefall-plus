@@ -841,12 +841,7 @@ def test_a_repeat_guard_skip_counts_as_not_run():
 def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok():
     async def run(name):
         s, _ = local_session()
-        agent = LiveAgent.__new__(LiveAgent)
-        agent.s = s
-        agent.refs = {}
-        agent.act_lock = asyncio.Lock()
-        agent.denials = 0
-        agent.last_act_t = None
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
         seen = []
 
         async def live_act(lines):
@@ -868,12 +863,7 @@ def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok():
 def test_tool_act_does_not_stop_after_typing_those_words():
     async def run():
         s, _ = local_session()
-        agent = LiveAgent.__new__(LiveAgent)
-        agent.s = s
-        agent.refs = {}
-        agent.act_lock = asyncio.Lock()
-        agent.denials = 0
-        agent.last_act_t = None
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
         seen = []
 
         async def live_act(lines):
@@ -1407,3 +1397,27 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_native_cu_grounder_requests_a_tool_and_never_executes_prose(monkeypatch):
+    from freefall.live.resolve import ProviderGrounder
+
+    class Native:
+        native_click_at = True
+        coordinate_space = "pixels"
+        reply = "click 497 437\n"
+
+        async def stream(self, msgs, **kwargs):
+            assert "click_at" in msgs[0].content
+            assert "second video" in msgs[1].content
+            assert "click X Y" not in msgs[1].content
+            yield self.reply
+
+    provider = Native()
+    monkeypatch.setattr("freefall.providers.get_provider", lambda *a: provider)
+    grounder = ProviderGrounder("gemini-computer-use:test", None)
+    frame = Frame(jpeg(1024, 720), 1024, 720, 0.0)
+    assert asyncio.run(grounder.locate("second video", frame)) == (497, 437)
+    for reply in ('say "click 497 437"', "click 10 20\nclick 497 437", "click 1025 437"):
+        provider.reply = reply
+        assert asyncio.run(grounder.locate("second video", frame)) is None

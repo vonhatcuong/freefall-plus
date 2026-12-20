@@ -10,6 +10,32 @@ import Foundation
 public enum ChatGPTPlan {
     /// The name in the provider list (BrainLaunch.providers) and in UserDefaults.
     public static let providerName = "ChatGPT plan"
+    public static let defaultPlanModel = "auto"
+
+    /// Subscription models offered in Settings when "Use my ChatGPT plan" is on.
+    public static let planModels: [(id: String, label: String)] = [
+        ("auto", "Auto (fastest on your plan)"),
+        ("gpt-6.1-terra", "gpt-6.1-terra (Best for Computer Use)"),
+        ("gpt-6.1-sol", "gpt-6.1-sol (Balanced+)"),
+        ("gpt-6-astra", "gpt-6-astra (Thorough)"),
+        ("gpt-6-sol", "gpt-6-sol (Balanced)"),
+        ("gpt-6-luna", "gpt-6-luna (Fastest)"),
+        ("gpt-5.6-luna", "gpt-5.6-luna"),
+        ("default", "Codex config default"),
+    ]
+
+    /// Reasoning effort levels for `chatgpt:` turns.
+    public static let efforts: [(id: String, label: String)] = [
+        ("low", "Fast (low)"),
+        ("medium", "Balanced (medium)"),
+        ("high", "Thorough (high)"),
+    ]
+
+    /// Extra `serve` arguments for the ChatGPT plan's reasoning effort.
+    public static func serveArguments(effort: String) -> [String] {
+        guard effort == "medium" || effort == "high" else { return [] }
+        return ["--codex-effort", effort]
+    }
 
     /// The one line shown next to the option.
     public static let explainer =

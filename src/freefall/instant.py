@@ -1,4 +1,4 @@
-"""Instant commands: a small English grammar matched before any model call.
+"""Instant commands: a small multilingual grammar matched before any model call.
 
     open <app or folder>       -> open "<name>"
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
@@ -61,6 +61,13 @@ _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
 )
+# Vietnamese is kept deliberately small and exact here: these are common
+# browser-navigation utterances, while longer requests remain model-bound.
+_VI_SCROLL = re.compile(
+    r"^cuộn\s+(lên|xuống)"
+    r"(?:\s+(?:(\d{1,3})(?:\s*(?:lần|lượt|nấc|bước))?|(một\s+(?:chút|ít)|nhiều\s+hơn)))?$",
+    re.I,
+)
 _NUM = {"a": 1, "one": 1, "1": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 _PAGE_SCROLL = re.compile(
     r"^(?:scroll|go|move)\s+(up|down)\s+(?:by\s+)?"
@@ -71,9 +78,10 @@ _PAGE_SCROLL = re.compile(
 _PAGE_KEY = re.compile(r"^page\s+(up|down)$", re.I)
 _ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|screen)$|^another(?:\s+one)?$", re.I)
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
+_VI_TAB = re.compile(r"^(?:(?:(?:chuyển|đổi)\s+(?:sang\s+)?|(?:sang|đến)\s+))?tab\s+(tiếp\s+theo|trước)$")
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$", re.I)
-# Common app shortcuts, English and Spanish, by exact phrasing only: anything
+# Common app shortcuts, English, Spanish and Vietnamese, by exact phrasing only: anything
 # longer ("find Jev on this page", "go back to the inbox") goes to the model.
 # Each is one key chord, so nothing is typed and no text field is involved.
 _SHORTCUT_PHRASES = {
@@ -81,14 +89,20 @@ _SHORTCUT_PHRASES = {
         r"find|find\s+(?:on|in)\s+(?:this\s+|the\s+)?page|(?:open|show)\s+(?:the\s+)?find(?:\s+bar)?"
         r"|search\s+(?:on\s+)?(?:this|the)\s+page"
         r"|abr[ea]\s+(?:la\s+)?barra\s+de\s+b[uú]squeda|buscar\s+en\s+(?:la|esta)\s+p[aá]gina"
+        r"|tìm(?:\s+(?:trên|trong)\s+(?:trang này|trang hiện tại))?"
+        r"|(?:mở|hiện|hiển thị)\s+(?:thanh\s+)?tìm kiếm"
     ),
-    "back": r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar",
-    "forward": r"go\s+forward|(?:ir\s+)?adelante|avanzar",  # a bare "forward" could mean an email
+    "back": (
+        r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar"
+        r"|quay\s+lại(?:\s+trang\s+trước)?|trở\s+(?:lại|về)(?:\s+trang\s+trước)?"
+    ),
+    "forward": r"go\s+forward|(?:ir\s+)?adelante|avanzar|tiến tới trang sau|đi tới trang sau",  # a bare "forward" could mean an email
     "reload": (
+        r"(?:tải lại|làm mới) trang(?: này| hiện tại)?|"
         r"(?:reload|refresh)(?:\s+(?:the|this)\s+page)?"
         r"|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?"
     ),
-    "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
+    "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a|mở (?:một )?tab mới",
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
@@ -239,6 +253,7 @@ def match(
     if not s:
         return None
     low = s.lower()
+    normalized = unicodedata.normalize("NFC", low)
     # Split the verb on any whitespace run, not just a literal space: pasted
     # or dictated text may carry a tab or nonbreaking space after the verb
     # ("press\tcmd+t"), which must not send the command to the model (#422).
@@ -253,7 +268,7 @@ def match(
         # Dictation and some keyboards send decomposed accents ("atra" plus a
         # combining acute), which the phrases below never match. Normalise
         # only this copy: the text that gets typed must stay as it was sent.
-        m = _SHORTCUT.match(unicodedata.normalize("NFC", low).lstrip("¡¿").strip())
+        m = _SHORTCUT.match(normalized.lstrip("¡¿").strip())
         if m and m.lastgroup:
             if m.lastgroup in BROWSER_ONLY and not is_browser(app):
                 # Not here, and not as anything else either: "open the find
@@ -291,9 +306,9 @@ def match(
             return None
         return Intent("open", text=name)
 
-    m = _SCROLL.match(low)
+    m = _SCROLL.match(low) or _VI_SCROLL.match(normalized)
     if m:
-        sign = 1 if m.group(1) == "down" else -1
+        sign = 1 if m.group(1) in ("down", "xuống") else -1
         notches = DEFAULT_NOTCHES
         if m.group(2):
             notches = int(m.group(2))
@@ -301,7 +316,7 @@ def match(
                 return None
         elif m.group(3):
             word = m.group(3)
-            notches = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
+            notches = 8 if "lot" in word or "nhiều" in word else DEFAULT_NOTCHES if word == "more" else 1
         return Intent("scroll", dy=sign * notches * NOTCH_PX)
 
     m = _PAGE_SCROLL.match(low)
@@ -327,10 +342,10 @@ def match(
             return None  # a bare "another" means nothing without a scroll just before
         return Intent("scroll", pages=1.0)
 
-    m = _TAB.match(low)
+    m = _TAB.match(low) or _VI_TAB.match(normalized)
     if m:
-        keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
-        return Intent("press", keys=keys)
+        previous = m.group(1) in ("previous", "prev", "trước")
+        return Intent("press", keys=("control", "shift", "tab") if previous else ("control", "tab"))
 
     m = _ZOOM.match(low)
     if m:
@@ -442,3 +457,84 @@ def pointer_in_frame(gx: float, gy: float, frame, displays: dict) -> tuple[int, 
     if not (0 <= lx < w_pt and 0 <= ly < h_pt):
         return None
     return int(lx * frame.width / w_pt), int(ly * frame.height / h_pt)
+
+
+# Only the first navigation is deterministic. The result and playback must
+# still be observed by the configured planner. Never turn an arbitrary
+# transcript fragment, URL, second instruction or page text into a query.
+_VIDEO_SEARCH = re.compile(
+    r"(?:mở youtube[, ]+tìm(?: kiếm)? (?P<vi>[\w -]+?)(?:,? (?:và|rồi|sau đó) (?:phát|mở) video (?:đầu tiên|thứ (?:nhất|hai|ba|tư|[1-9])))"
+    r"|open youtube[, ]+search (?:for )?(?P<en>[\w -]+?)(?:,? (?:and|then) (?:play|open) (?:the )?(?:first|second|third|fourth) video))"
+    r"[.!]?", re.IGNORECASE,
+)
+
+
+def video_search_prefix(text: str, front_app: str | None) -> str | None:
+    """One gated URL, only when the user explicitly named the site and search."""
+    from urllib.parse import urlencode
+
+    if not front_app or is_browser(front_app) or not (query := _search_terms(_VIDEO_SEARCH, text)):
+        return None
+    url = "https://www.youtube.com/results?" + urlencode({"search_query": query})
+    return f"open {quote(url)}" if link_error(url) is None else None
+
+
+def _search_terms(pattern: re.Pattern, text: str) -> str | None:
+    if len(text) > 180 or not text.isprintable():
+        return None
+    match = pattern.fullmatch(unicodedata.normalize("NFC", text.strip()))
+    if not match:
+        return None
+    query = (match["vi"] or match["en"]).strip()
+    if not query or len(query) > 80 or len(query.split()) > 8 or not any(c.isalpha() for c in query):
+        return None
+    if re.search(
+        r"\b(?:and|then|if|unless|instead|not|on|in|và|rồi|nếu|nhưng|đừng|không|sau đó|trên|trong)\b", query, re.I
+    ):
+        return None
+    return query
+
+
+_APP_SEARCH = re.compile(
+    r"(?:search for (?P<en>[\w -]+?)(?:[,.]? (?:and|then) open (?:the )?(?:first|second|third|fourth) result)"
+    r"|tìm(?: kiếm)? (?P<vi>[\w -]+?)(?:[,.]? (?:và|rồi|sau đó) mở kết quả (?:đầu tiên|thứ (?:nhất|hai|ba|tư|[1-9]))))"
+    r"[.!]?", re.IGNORECASE,
+)
+
+
+def app_search_prefix(text: str, table, frame_seq: int) -> str | None:
+    """Search inside one shared app. Leave interpretation of results to the planner."""
+    from .commands import element_name, element_role
+
+    if not table or table.truncated or table.frame_seq != frame_seq:
+        return None
+    query = _search_terms(_APP_SEARCH, text)
+    if not query:
+        return None
+    fields, buttons = [], []
+    for n, el in table.elements.items():
+        if el.get("layer") or el.get("dialog"):
+            return None  # menus and sheets can cover the main window
+        names = [el.get(k) for k in ("title", "label", "placeholder") if el.get(k)]
+        if not names or element_name(el).casefold() not in {"search", "tìm kiếm", "tìm"}:
+            continue
+        if any(name.casefold() not in {"search", "tìm kiếm", "tìm"} for name in names):
+            return None
+        role = element_role(el)
+        if role in ("textfield", "searchfield"):
+            fields.append(n)
+        elif role == "button":
+            buttons.append(n)
+    if len(fields) != 1 or len(buttons) != 1:
+        return None
+    field, button = table.get(fields[0]), table.get(buttons[0])
+    if field.get("value") or not all(el.get("enabled", True) for el in (field, button)):
+        return None
+    # A separate toolbar's Search button need not belong to this text field.
+    overlap = min(field["y"] + field["h"], button["y"] + button["h"]) - max(field["y"], button["y"])
+    gap = button["x"] - (field["x"] + field["w"])
+    if overlap * 2 < min(field["h"], button["h"]) or not 0 <= gap <= 2 * field["h"]:
+        return None
+    if field.get("ancestor") != button.get("ancestor"):
+        return None
+    return f"type #{fields[0]} {quote(query)}\npress #{buttons[0]}"

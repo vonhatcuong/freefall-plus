@@ -1,0 +1,110 @@
+{
+  "date": "2026-12-20",
+  "live": "gemini-live:gemini-4-live",
+  "planner": "gemini-computer-use:gemini-3.5-flash-lite",
+  "method": "Synthetic voice, background FixtureApp on macOS, local decider, app-only capture. Success requires the actual opened label to match the second result, case insensitive. The benchmark stops at label verification, before the spoken response can finish.",
+  "baseline": "live-real-2026-12-20.json (first two runs, no actions)",
+  "runs": [
+    {
+      "batch": "cu-fix1",
+      "pressed_result_2": true,
+      "client": "headless",
+      "ok": true,
+      "end_to_first_ms": 2354,
+      "start_to_first_ms": 6434,
+      "action_to_verified_ms": 1274,
+      "end_to_verified_ms": 3628,
+      "frame_to_decided_ms": 2165,
+      "decided_to_posted_ms": 37,
+      "posted_to_acked_ms": 28,
+      "frames_to_model": 3,
+      "decisions": 4,
+      "guard_passed": 12,
+      "guard_blocked": 0,
+      "guard_held": 0,
+      "guard_tripped": null,
+      "actions": [
+        "type #2 \"JEV\"",
+        "press #3",
+        "press #5"
+      ]
+    },
+    {
+      "batch": "cu-fix1",
+      "pressed_result_2": true,
+      "client": "overlay",
+      "ok": true,
+      "end_to_first_ms": 1975,
+      "start_to_first_ms": 6055,
+      "action_to_verified_ms": 1037,
+      "end_to_verified_ms": 3012,
+      "frame_to_decided_ms": 1622,
+      "decided_to_posted_ms": 36,
+      "posted_to_acked_ms": 17,
+      "frames_to_model": 2,
+      "decisions": 3,
+      "guard_passed": 12,
+      "guard_blocked": 0,
+      "guard_held": 0,
+      "guard_tripped": null,
+      "actions": [
+        "type #2 \"JEV\"",
+        "press #3",
+        "press #4"
+      ]
+    },
+    {
+      "batch": "cu-final2",
+      "pressed_result_2": true,
+      "client": "headless",
+      "ok": true,
+      "end_to_first_ms": 2459,
+      "start_to_first_ms": 6539,
+      "action_to_verified_ms": 1411,
+      "end_to_verified_ms": 3870,
+      "frame_to_decided_ms": 1687,
+      "decided_to_posted_ms": 53,
+      "posted_to_acked_ms": 23,
+      "frames_to_model": 3,
+      "decisions": 4,
+      "guard_passed": 15,
+      "guard_blocked": 0,
+      "guard_held": 0,
+      "guard_tripped": null,
+      "actions": [
+        "type #2 \"JEV\"",
+        "press #3",
+        "press #5"
+      ]
+    },
+    {
+      "batch": "cu-final2",
+      "pressed_result_2": true,
+      "client": "overlay",
+      "ok": true,
+      "end_to_first_ms": 3093,
+      "start_to_first_ms": 7173,
+      "action_to_verified_ms": 1317,
+      "end_to_verified_ms": 4410,
+      "frame_to_decided_ms": 2629,
+      "decided_to_posted_ms": 46,
+      "posted_to_acked_ms": 18,
+      "frames_to_model": 3,
+      "decisions": 4,
+      "guard_passed": 13,
+      "guard_blocked": 0,
+      "guard_held": 0,
+      "guard_tripped": null,
+      "actions": [
+        "type #2 \"JEV\"",
+        "press #3",
+        "press #5"
+      ]
+    }
+  ],
+  "medians_ms": {
+    "end_to_first_ms": 2406.5,
+    "end_to_verified_ms": 3749.0,
+    "decided_to_posted_ms": 41.5
+  }
+}

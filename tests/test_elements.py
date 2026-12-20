@@ -505,3 +505,66 @@ def test_duplicate_numbers_reject_even_when_the_first_is_offscreen():
     with pytest.raises(ValueError):
         table(onscreen, offscreen_first)
     assert sorted(table(onscreen).elements) == [1]
+
+
+def test_local_search_only_uses_a_unique_empty_visible_pair():
+    from freefall.instant import app_search_prefix
+
+    goal = "Tìm nhạc Lofi rồi mở kết quả thứ hai"
+    assert app_search_prefix(goal, table(FIELD, SEARCH), 17) == 'type #1 "nhạc Lofi"\npress #2'
+    for candidate in [
+        table(FIELD, SEARCH, dict(SEARCH, n=5)),
+        table(dict(FIELD, value="unsaved"), SEARCH),
+        table(FIELD, dict(SEARCH, enabled=False)),
+        table(FIELD, dict(SEARCH, y=24)),
+        table(FIELD, dict(SEARCH, title="Send")),
+        table(FIELD, dict(SEARCH, label="Send")),
+        table(FIELD, dict(SEARCH, ancestor="Toolbar")),
+        table(FIELD, SEARCH, dict(SEND, layer="sheet")),
+        table(FIELD, SEARCH, seq=16),
+        table(FIELD, dict(SEARCH, x=190), size=(300, 96)),
+    ]:
+        assert app_search_prefix(goal, candidate, 17) is None
+    incomplete = table(FIELD, SEARCH)
+    incomplete.truncated = True
+    assert app_search_prefix(goal, incomplete, 17) is None
+
+
+def test_explicit_search_runs_gated_prefix_then_plans_against_results(monkeypatch):
+    from freefall.brain import Brain
+
+    early_checks = []
+
+    async def premature_success(self):
+        early_checks.append(self.task)
+        return 0.99
+
+    monkeypatch.setattr(Brain, "_early_done", premature_success)
+    planner = FakeProvider(script=['done "results visible"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(platform="macos") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH))
+            await send(ws, "input.text.append", text="Search for landscapes then open the second result")
+            for line in ('type #1 "landscapes"', "press #2"):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == line and not planner.calls
+                assert c["element"]["table"] == "t1"
+                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=0.2, ok=True)])
+            await ws.send(frame(18, "red"))
+            await send(ws, "media.frame.meta", seq=18, display=7, captured=0.1)
+            await send(ws, "ax.elements", **payload(RESULT, seq=18, table="stale"))
+            await asyncio.sleep(0.1)
+            assert not planner.calls
+            await ws.send(frame(19, "blue"))
+            await send(ws, "media.frame.meta", seq=19, display=7, captured=0.4)
+            await send(ws, "ax.elements", **payload(dict(RESULT, value="Landscapes loaded"), seq=19, table="t2"))
+            done = (await until(ws, "computer.commands"))["cmds"][0]
+            assert not early_checks
+            assert done["frame_seq"] == 19 and done["line"].startswith("done ")
+            assert "Landscapes loaded" in planner.calls[0]["messages"][1].content
+            await send(ws, "computer.command.results", results=[dict(cmd_id=done["cmd_id"], at=1, ok=True)])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())

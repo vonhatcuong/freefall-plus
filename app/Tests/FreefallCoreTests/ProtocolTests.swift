@@ -39,6 +39,13 @@ import Testing
         #expect(t.notes == ["one"])
     }
 
+    @Test func aClosedQuestionDoesNotDisplayAsCompleted() throws {
+        let question = #"{"task_id":1,"state":"done","needs_input":true}"#
+        let success = #"{"task_id":1,"state":"done"}"#
+        #expect(try JSONDecoder().decode(TaskUpdated.self, from: Data(question.utf8)).displayState == "needs_input")
+        #expect(try JSONDecoder().decode(TaskUpdated.self, from: Data(success.utf8)).displayState == "done")
+    }
+
     @Test func nackAndResultsEncode() throws {
         let nack = InputNack(scope: .escape, cmdIDs: ["c3", "c4"], released: ["shift", "mouse_left"])
         let v = try JSONValue.from(nack)

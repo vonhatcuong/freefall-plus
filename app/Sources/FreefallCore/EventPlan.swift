@@ -1,4 +1,25 @@
+import CoreGraphics
 import Foundation
+
+/// Smooth cubic ease-out trajectory for visible step-by-step cursor glide in Drive mode.
+public enum CursorGlide {
+    public static func points(from start: CGPoint, to end: CGPoint, minDistance: CGFloat = 12) -> [CGPoint] {
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let dist = hypot(dx, dy)
+        guard dist > minDistance, dist.isFinite else { return [end] }
+        let steps = min(12, max(6, Int((dist / 65).rounded())))
+        var out: [CGPoint] = []
+        out.reserveCapacity(steps)
+        for i in 1..<steps {
+            let t = CGFloat(i) / CGFloat(steps)
+            let eased = 1 - pow(1 - t, 3)
+            out.append(CGPoint(x: start.x + dx * eased, y: start.y + dy * eased))
+        }
+        out.append(end)
+        return out
+    }
+}
 
 /// One OS input event. Pure value, so dry-run, tests and live backends see
 /// exactly the same plan. Mirrors `act/events.py`.

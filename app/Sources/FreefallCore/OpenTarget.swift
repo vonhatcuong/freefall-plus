@@ -50,6 +50,20 @@ public enum OpenTarget: Equatable, Sendable {
         "applications": "/Applications",
     ]
 
+    /// Google Drive for Desktop installs web-shortcut `.app` shims whose bash
+    /// launcher exits immediately (and fails on macOS when Google Drive.app is
+    /// absent). Map their bundle identifiers directly to their canonical web URLs.
+    public static let googleDriveShortcuts: [String: String] = [
+        "com.google.drivefs.shortcuts.sheets": "https://docs.google.com/spreadsheets",
+        "com.google.drivefs.shortcuts.docs": "https://docs.google.com/document",
+        "com.google.drivefs.shortcuts.slides": "https://docs.google.com/presentation",
+    ]
+
+    public static func googleDriveShortcutURL(bundleIdentifier: String?) -> URL? {
+        guard let id = bundleIdentifier?.lowercased(), let raw = googleDriveShortcuts[id] else { return nil }
+        return URL(string: raw)
+    }
+
     public static func appDirectories(home: String) -> [String] {
         ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
          home + "/Applications"]

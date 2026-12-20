@@ -959,6 +959,21 @@ import Testing
         #expect(b.expired(at: 20))
     }
 
+    @Test func streamingBubbleNeverRewindsVisibleCharactersToZero() {
+        let m = BuddyModel()
+        m.streamSay("Xin", final: false)
+        let t0 = BuddyModel.now
+        #expect(m.bubble?.visible(at: t0) == 3)
+        m.streamSay("Xin chào", final: false)
+        let t1 = BuddyModel.now
+        #expect(m.bubble?.visible(at: t1) == 8)
+        #expect(m.bubble?.expired(at: t1 + 10) == false)  // still streaming: never expires mid-sentence
+        m.streamSay("Xin chào bạn.", final: true)
+        let t2 = BuddyModel.now
+        #expect(m.bubble?.visible(at: t2) == 13)
+        #expect(m.bubble?.expired(at: t2 + 20) == true)  // fades normally after final=true
+    }
+
     @Test func keyboardLayoutResolvesNamedKeysToFixedCodes() {
         #expect(KeyboardLayout.shared.resolve("return") == 36)
         #expect(KeyboardLayout.shared.resolve("escape") == 53)
@@ -1157,5 +1172,74 @@ import Testing
         )
         let out = ex.axType("hello", field: okField, planned: [])
         #expect(out?.ok == true && out?.via == "ax-value")
+    }
+
+    @MainActor @Test func controlBarClicksDoNotTriggerTakeoverWhileDesktopClicksStillDo() {
+        OwnWindows.setTakingClicks([CGRect(x: 600, y: 20, width: 220, height: 40)], source: "controlBar")
+        defer { OwnWindows.setTakingClicks([], source: "controlBar") }
+
+        var config = SessionConfig()
+        config.mode = .dryRun
+        let s = ClientSession(config: config)
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Thinking"]))
+        #expect(s.acceptsTakeover)
+
+        // Clicking or moving on the floating Control computer bar itself does not cancel the task.
+        s.userInput(.interrupt, ObservedInput(kind: .mouseDown, time: 0.1, x: 650, y: 35))
+        #expect(s.acceptsTakeover)
+
+        // Clicking anywhere else on the desktop still immediately takes over.
+        s.userInput(.interrupt, ObservedInput(kind: .mouseDown, time: 0.2, x: 200, y: 300))
+        #expect(!s.acceptsTakeover)
+    }
+
+    @Test func executorUpgradesGoogleDriveShortcutShimToCanonicalDocsLink() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let contents = dir.appendingPathComponent("Google Sheets.app/Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": "com.google.drivefs.shortcuts.sheets",
+            "CFBundleName": "Google Sheets",
+            "CFBundlePackageType": "APPL",
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try data.write(to: contents.appendingPathComponent("Info.plist"))
+
+        let bundle = Bundle(path: dir.appendingPathComponent("Google Sheets.app").path)
+        #expect(OpenTarget.googleDriveShortcutURL(bundleIdentifier: bundle?.bundleIdentifier)?.absoluteString
+            == "https://docs.google.com/spreadsheets")
+    }
+
+    @Test func buddyShowsOnlyWhileControllingWhenEnabled() {
+        let m = BuddyModel()
+        m.visible = true
+        m.onlyWhenControlling = true
+
+        // Hidden while the user has control: idle, listening, paused, done, error.
+        for s in [BuddyState.idle, .listening, .paused, .done, .error] {
+            m.set(state: s)
+            #expect(!m.shouldShowBuddy(at: BuddyModel.now))
+        }
+
+        // Visible while Freefall holds control: thinking, working, waiting.
+        for s in [BuddyState.thinking, .working, .waiting] {
+            m.set(state: s)
+            #expect(m.shouldShowBuddy(at: BuddyModel.now))
+        }
+
+        // Visible during an active flight or guide point even from idle, then hidden when done.
+        m.set(state: .idle)
+        m.point(to: CGPoint(x: 400, y: 300), hold: 2.0)
+        #expect(m.shouldShowBuddy(at: BuddyModel.now))
+        m.clearInk()
+        m.flight = nil
+        #expect(!m.shouldShowBuddy(at: BuddyModel.now))
+
+        // Master toggle off hides the buddy in every state.
+        m.set(state: .working)
+        m.visible = false
+        #expect(!m.shouldShowBuddy(at: BuddyModel.now))
     }
 }

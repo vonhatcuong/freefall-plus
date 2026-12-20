@@ -46,6 +46,10 @@ public struct SessionConfig {
     /// Applies in Drive and Dry-run; Background keeps Standard.
     public var pointerTolerance: PointerTolerance = .standard
     public var takeoverTolerance: PointerTolerance { pointerTolerance.effective(for: mode) }
+    /// Whether pointer/scroll/key activity cancels a task while the planner is
+    /// still Thinking (before Freefall touches the pointer or keyboard). Esc
+    /// twice and the Stop button always stop at any time.
+    public var takeoverDuringPlanning = true
     /// Live mode: play the agent's voice (brain -> client PCM). Off for freefall-client.
     public var speakLive = false
     /// This client streams the microphone (the app). The command-line client
@@ -132,10 +136,11 @@ public final class ClientSession {
     public private(set) var busy = false
     public private(set) var stopped = false
     private var planning = false
+    private var workingLabel = false
     private var takeoverPending = false
     var acceptsTakeover: Bool {
         config.interruptsOnInput && !takeoverPending && !stopped &&
-            (planning || busy || !executor.held.isEmpty)
+            ((planning && config.takeoverDuringPlanning) || workingLabel || busy || !executor.held.isEmpty)
     }
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
@@ -175,6 +180,7 @@ public final class ClientSession {
     /// counts Live alone. Read on the main thread, where brain events land.
     public var microphoneOpen: (() -> Bool)?
     lazy var voice = VoicePlayer()
+    var localBargeIn = LocalBargeInDetector()
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
@@ -251,6 +257,24 @@ public final class ClientSession {
     /// Silence now (talk shortcut, Esc). Queued lines are dropped too.
     public func stopSpeaking() { speaker?.stop() }
 
+    /// Feed the local mic level while always-on Live is open. This only
+    /// flushes buffered speaker audio; microphone PCM continues to the server,
+    /// which remains authoritative for interruption, stop words and turns.
+    /// The detector is conservative because this path has no acoustic echo
+    /// cancellation.
+    public func noteMicrophoneLevel(_ level: Double) {
+        guard live != nil, speakLive, !stopped else {
+            localBargeIn.reset()
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let output = voice.playbackLevel(now: now)
+        if localBargeIn.update(micLevel: level, speakerLevel: output.level, now: now, speakerActive: output.active) {
+            voice.flush(suppressFor: 0.45)
+            localBargeIn.reset(now: now)
+        }
+    }
+
     /// One Esc: stop talking and wipe the drawings (the brain hears it).
     /// Esc twice still stops everything.
     func escapePressed() {
@@ -288,8 +312,8 @@ public final class ClientSession {
             let t = UserInputTap(clock: clock)
             t.tolerance = config.takeoverTolerance
             t.agentBusy = { [weak self] in self?.acceptsTakeover ?? false }
-            t.onDecision = { [weak self] d, _ in
-                DispatchQueue.main.async { self?.userInput(d) }
+            t.onDecision = { [weak self] d, input in
+                DispatchQueue.main.async { self?.userInput(d, input) }
             }
             t.onEscape = { [weak self] in
                 DispatchQueue.main.async { self?.escapePressed() }
@@ -320,6 +344,8 @@ public final class ClientSession {
 
     public func close() {
         stopped = true
+        localBargeIn.reset()
+        voice.stop()
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
@@ -405,6 +431,7 @@ public final class ClientSession {
             }
         }
         c.seq = max(c.seq, lastFrameSeq)
+        if live?.on == true { c.setLiveSampling(true) }
         return c
     }
 
@@ -906,6 +933,7 @@ public final class ClientSession {
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
+                workingLabel = l.label == "Working"
                 if l.label == "Paused" || l.label == "Listening" {
                     takeoverPending = false
                     halt(nack: nil)
@@ -944,7 +972,7 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
-                if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                if t.displayState == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }
         case EventType.axQuery:
@@ -952,19 +980,32 @@ public final class ClientSession {
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
-                if !l.on { voice.flush() }
+                localBargeIn.reset()
+                capturer?.setLiveSampling(l.on)
+                if !l.on {
+                    voice.resumeIncoming()
+                    voice.flush()
+                }
                 overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                if t.role == "user" {
+                    overlay?.model.transcript(t.text)
+                } else {
+                    overlay?.model.streamSay(t.text, final: t.final ?? false)
+                }
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
-                if a.interrupted == true { voice.flush() }
+                if a.interrupted == true {
+                    localBargeIn.reset()
+                    voice.resumeIncoming()
+                    voice.flush()
+                }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
@@ -1338,6 +1379,12 @@ public final class ClientSession {
             if let o = overlay { o.model.showError(o.visibleToCapture ? "Blocked by another app" : note) }
         }
         events.commandDone(cmd, out)
+        if live?.on == true, config.mode != .dryRun, out.ok,
+           let action = CommandParser.parse(cmd.line)?.command, !action.isGuideSafe {
+            // Give Live's local sampler a short, higher-rate window after a
+            // real action. JPEG/wire emission remains capped by maxFPS.
+            capturer?.beginLiveBurst()
+        }
         if !queue.isEmpty {
             DispatchQueue.main.async { [weak self] in self?.pump() }
         }
@@ -1345,10 +1392,14 @@ public final class ClientSession {
 
     // MARK: - Stop paths
 
-    func userInput(_ d: InputArbiter.Decision) {
+    func userInput(_ d: InputArbiter.Decision, _ input: ObservedInput? = nil) {
         switch d {
         case .ignore: return
-        case .interrupt: halt(nack: .userInput)
+        case .interrupt:
+            if let x = input?.x, let y = input?.y, OwnWindows.containsControlBar(CGPoint(x: x, y: y)) {
+                return
+            }
+            halt(nack: .userInput)
         case .killAll:
             halt(nack: .escape)
             stopped = true
@@ -1358,6 +1409,7 @@ public final class ClientSession {
 
     public func userStop() {
         stopped = true
+        localBargeIn.reset()
         halt(nack: .escape)
     }
 
@@ -1365,11 +1417,14 @@ public final class ClientSession {
     func halt(nack scope: NackScope?) {
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
+        workingLabel = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
         insertPending = false
         if scope == .escape {
+            localBargeIn.reset()
+            voice.resumeIncoming()
             voice.flush()
             escapePressed()
         }

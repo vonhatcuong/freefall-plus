@@ -238,6 +238,10 @@ freefall notes remove Mail                                             # or: fre
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
 
+On macOS, Live requests up to 10 local screen samples per second and briefly requests 30 for 750 ms after an action. By default the client sends at most four JPEGs per second to the brain. The brain selects the latest available screen and applies the provider's own rate limit. Speech and tool activity wake the sender immediately when that limit allows. Stop discards queued microphone audio. Audio already being transmitted can still arrive.
+
+Run `python scripts/bench_live_wakeup.py` to measure the delay from voiced audio to delivery of a pending screen to an offline fake provider. The [30-trial results](benchmarks/live-wakeup-2026-12-20.json) exclude screen capture, network and model response time.
+
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
@@ -478,6 +482,9 @@ circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the
 |---|---|
 | scroll up / down [N], scroll down a bit | `scroll` at the pointer (push to talk) or the screen centre |
 | next tab, previous tab | `press control+tab`, `press control+shift+tab` |
+| cuộn xuống, cuộn lên một chút, cuộn xuống 2 lần | scroll down, up a little, or down two notches |
+| tab tiếp theo, chuyển sang tab trước | switch to the next or previous tab |
+| tìm trên trang này, quay lại trang trước | open Find or go back in a recognized browser |
 | zoom in, zoom out | `press cmd+=`, `press cmd+-` |
 | press cmd+t, press return | `press ...` |
 | click, double click, right click | at the pointer when you release the talk shortcut (⌃Space by default) |

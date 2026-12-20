@@ -66,8 +66,12 @@ done "summary"            (the whole task is complete)
 {draw}
 How to work:
 - Start with the single most useful command immediately; speed matters.
-- Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
-- End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
+- For search, prefer a visible Search button beside the field. Type the query without a trailing newline and press that button, especially when Return could send a message. Read the results on the next screen before selecting one.
+- Batch deterministic multi-step sequences into ONE turn (up to 6 commands) instead of doing 1 action per turn: e.g. to enter a URL in a visible browser, emit `press {modifier}+l` followed immediately by `type "query\\n"` in the same turn; to fill a form, click and type fields together.
+- Do NOT pad turns with `wait 1500` or `wait 2000`: the system automatically waits for the screen to settle before capturing the next screenshot. Only use `wait` when the user explicitly asks to wait.
+- If a browser window is already visible on screen, reuse it via `press {modifier}+l` + `type "https://...\\n"` (or clicking its search box/tabs) rather than repeating `open` commands.
+- End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog) — do NOT write done yet; keep working across turns until every part of the user's request is visibly completed on screen.
+- NEVER write done in the same turn as open, a navigation click, a search submission, or any intermediate step whose final result is not yet visible on the current screenshot. Only write done "summary" once a screenshot confirms the entire task is finished.
 {shortcuts}
 - Click the center of targets. Never guess coordinates outside the screenshot.
 {draw_in_app}
@@ -129,6 +133,10 @@ SYSTEM_PROMPT = _platform_prompt()
 # every mode. The terminal runner has no such command and keeps Spotlight.
 _MAC_SPOTLIGHT_LINE = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."""
 _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Safari", open "TextEdit", open "Downloads"). Never use Spotlight (cmd+space) or cmd+tab for that: system-wide shortcuts do not reach the app you are working in.
+- Reuse the existing browser tab whenever a browser window is ALREADY visible on screen and you can continue in place (click a visible link/menu/sidebar item, or press cmd+l, type the URL, and press return) instead of spawning a new tab.
+- Only use open "https://..." for websites and web services (X/Twitter, YouTube, Gmail, Google Sheets, Google Docs) when no browser is visible on screen or the user wants a separate/new tab alongside the current page, then operate the page step by step with click, scroll, type and press.
+- For a YouTube search, preserve the complete search phrase in the original language (e.g. "tìm nhạc Lofi" → "nhạc Lofi"). Navigate directly to https://www.youtube.com/results?search_query=<URL-encoded query> using the tab rules above. End the turn after navigation. On the results screen count distinct regular video results in order, skipping ads, Shorts shelves and playlists. Click the requested result, never guess a watch URL. Verify playback before reporting success.
+- Never repeat the same open "https://..." twice, and never emit wait more than once in a row without acting: if the page did not appear in front, activate the browser (open "Google Chrome" or open "Safari") or navigate the current tab with cmd+l.
 - Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
 OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'

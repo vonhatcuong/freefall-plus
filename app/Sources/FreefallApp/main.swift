@@ -28,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var openHotkey: Hotkey?
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
+    /// The compact floating "Control computer  🎤" HUD pill + steady reply pop-up.
+    var controlBar: ControlBarController?
     private var indicatorObserver: AnyCancellable?
     /// Built-in updates (design: src/freefall/update.py): nothing is asked until the user clicks
     /// "Check for Updates…" or turns on the daily check.
@@ -88,8 +90,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.delegate = self
 
         state.overlay.model.visible = state.showBuddy
+        state.overlay.model.onlyWhenControlling = state.buddyOnlyWhenControlling
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
+        controlBar = MainActor.assumeIsolated {
+            ControlBarController(
+                state: state,
+                openFullPanel: { [weak self] in self?.openCommandBox() },
+                openSettings: { [weak self] in self?.show("settings") }
+            )
+        }
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening)
             .sink { [weak self] _ in
@@ -251,14 +261,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         p.isReleasedWhenClosed = false
         p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         p.setAccessibilityLabel("Freefall command box")
-        p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: screen.visibleFrame))
+        let initialVisibleFrame = screen.visibleFrame
+        p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: initialVisibleFrame))
         stopPanelWatch()
         let center = NotificationCenter.default
         panelWatch = [
             center.addObserver(forName: NSWindow.didResizeNotification, object: p, queue: .main) { [weak p] _ in
                 MainActor.assumeIsolated {
                     guard let p else { return }
-                    let inside = CommandBox.clamped(p.frame, to: (p.screen ?? screen).visibleFrame)
+                    let inside = CommandBox.clamped(p.frame, to: p.screen?.visibleFrame ?? initialVisibleFrame)
                     if inside != p.frame { p.setFrame(inside, display: true) }
                 }
             },

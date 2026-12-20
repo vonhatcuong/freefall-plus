@@ -23,7 +23,7 @@ from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
-from test_server import ack, client, send, until
+from test_server import ack, client, frame, send, until
 
 import base64
 from io import BytesIO
@@ -187,6 +187,10 @@ def test_everything_else_still_stops_the_task(monkeypatch, mode, error):
             await send(ws, "input.text.append", text="open Safari and search for kites")
             c = (await until(ws, "computer.commands"))["cmds"][0]
             await refuse(ws, c, error)
+            failure = await until(ws, "error", code="stopped")
+            assert f"press ({c['cmd_id']})" in failure["message"]
+            assert "something new" not in failure["message"]
+            assert "steal the foreground" not in failure["message"]
             await until(ws, "task.updated", state="stopped")
 
     asyncio.run(run())
@@ -446,3 +450,29 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+def test_drive_web_navigation_waits_for_new_observation(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [['open "https://www.youtube.com"', "click 1 2", 'done "played"'], ["click 40 65"]], seen)
+
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="Search YouTube for nhạc Lofi and play the second video")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == 'open "https://www.youtube.com"'
+            await send(ws, "computer.command.results", results=[dict(cmd_id=first["cmd_id"], at=0.6, ok=True)])
+            await ws.send(frame(18, "red"))  # captured at 0.5, before the URL opened
+            await asyncio.sleep(0.1)
+            assert len(seen) == 1
+            from test_server import HEADER
+
+            await ws.send(HEADER.pack(1, 0.8, 19) + frame(19, "blue")[HEADER.size:])
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == "click 40 65" and second["frame_seq"] == 19
+            await refuse(ws, second, "target_changed")
+            await until(ws, "task.updated", state="stopped")
+
+    asyncio.run(run())

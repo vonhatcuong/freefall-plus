@@ -34,6 +34,14 @@ public enum OwnWindows {
         return (clickThrough, takingClicks.keys.sorted().flatMap { takingClicks[$0] ?? [] })
     }
 
+    /// True when `point` (Quartz global points) lands inside the floating
+    /// Control computer pill or its docked reply pop-up card.
+    public static func containsControlBar(_ point: CGPoint) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return (takingClicks["controlBar"] ?? []).contains { $0.contains(point) }
+    }
+
     /// The drawing layer's windows and whether frames may show them
     /// (Settings > Drawings: "Let the model see its drawings"). Read by the
     /// capture filter.

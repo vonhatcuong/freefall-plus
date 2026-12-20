@@ -166,3 +166,18 @@ def test_routine_payload_goes_out_even_after_done_was_sent():
             assert take_updates(s) == []
 
     asyncio.run(run())
+
+
+def test_closed_question_is_distinct_from_completion_even_without_a_new_note():
+    async def run():
+        async with session() as s:
+            task = s.tasks.add("Choose a file")
+            s.tasks.done(task.id)
+            s.asked.add(task.id)
+            await s.publish_tasks()
+            assert take_updates(s)[0]["needs_input"] is True
+            s.asked.discard(task.id)
+            await s.publish_tasks()
+            assert "needs_input" not in take_updates(s)[0]
+
+    asyncio.run(run())
